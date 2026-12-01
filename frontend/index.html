@@ -1,10 +1,10 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hyperdrive Remote</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261124f" />
+  <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body class="theme-dark">
   <div class="app-bg" aria-hidden="true"></div>
@@ -271,18 +271,25 @@
             <g id="mapSegments"></g>
             <g id="mapLabels"></g>
             <circle id="mapCar" class="map-car" r="7" cx="-20" cy="-20" hidden></circle>
-            <circle id="mapCarB" class="map-car map-car-b" r="6" cx="-20" cy="-20" hidden></circle>
           </svg>
           <div class="map-legend">
             <span class="leg-straight">droit</span>
             <span class="leg-left">gauche</span>
             <span class="leg-right">droite</span>
             <span class="leg-start">départ</span>
+            <span class="leg-line">ligne de départ</span>
+            <span class="leg-locked">corrigé</span>
           </div>
         </div>
         <div id="segPopover" class="seg-popover" hidden>
           <strong id="segPopTitle">Segment</strong>
           <p id="segPopBody"></p>
+          <div class="btn-row tight seg-turn-btns" title="Corriger le type de ce bout">
+            <button type="button" class="btn ghost tiny" data-turn="straight">Droit</button>
+            <button type="button" class="btn ghost tiny" data-turn="left">↰ Gauche</button>
+            <button type="button" class="btn ghost tiny" data-turn="right">↱ Droite</button>
+            <button type="button" class="btn ghost tiny" data-turn="auto">Auto</button>
+          </div>
           <div class="btn-row tight">
             <button type="button" class="btn primary tiny" id="btnSegSetStart" hidden>Départ ici</button>
             <button type="button" class="btn ghost tiny" id="btnSegPopClose">Fermer</button>
@@ -291,10 +298,10 @@
         <div class="map-mapping-setup">
           <label class="slowdown-label">
             Nombre de bouts (map)
-            <span class="slowdown-readout">Combien de traits sur un tour · <strong id="mapPartCountHint">8</strong></span>
-            <input id="mapPartCount" type="number" min="1" max="50" value="8" title="Nombre de segments de la piste (1–50)" />
+            <span class="slowdown-readout">Traits par tour · <strong id="mapPartCountHint">auto</strong></span>
+            <input id="mapPartCount" type="number" min="0" max="50" value="0" title="0 = auto (ligne de départ) ; sinon nombre de traits par tour (1–50)" />
           </label>
-          <p class="hint">Le mapping fera 2 tours de ce nombre de bouts, puis comparera bout #0…#N.</p>
+          <p class="hint">0 = auto : le tour se ferme au 2ᵉ passage sur la ligne de départ. La pièce départ/arrivée compte pour 2 traits. Le mapping fait 2 tours puis compare les bouts.</p>
         </div>
         <div class="map-actions btn-row tight">
           <button id="btnMapStart" class="btn accent" type="button">Mapper</button>
@@ -341,13 +348,8 @@
             </label>
             <label class="slowdown-label">
               Bouts freinés avant virage
-              <span class="slowdown-readout"><strong id="lookaheadValue">1</strong> bout(s)<span hidden> · <strong id="brakeFractionLabel">3/4</strong></span></span>
+              <span class="slowdown-readout"><strong id="lookaheadValue">1</strong> bout(s)</span>
               <input id="lookaheadSlider" type="range" min="0" max="3" step="1" value="1" />
-              <select id="brakeFractionSelect" hidden>
-                <option value="0">Off</option>
-                <option value="0.6667">2/3</option>
-                <option value="0.75" selected>3/4</option>
-              </select>
             </label>
           </div>
 
@@ -368,11 +370,9 @@
               <label>Segment <input id="mapSegIndex" type="number" min="0" value="0" /></label>
               <label>Vitesse max <input id="mapSegSpeed" type="number" min="0" max="1000" step="10" value="700" /></label>
               <button id="btnMapSegSpeed" class="btn secondary" type="button">Appliquer</button>
-              <button id="btnPartCount" class="btn secondary" type="button" hidden>Fixer bouts</button>
             </div>
             <div class="map-curve-tools">
-              <label>Gain auto <input id="mapCurveGain" type="number" min="0.5" max="8" step="0.1" value="3.2" readonly /></label>
-              <button id="btnRebuildMap" class="btn accent" type="button">Recalculer</button>
+              <button id="btnRebuildMap" class="btn accent" type="button" title="Reclasse les bouts non corrigés et redessine">Recalculer</button>
             </div>
           </details>
         </div>
@@ -502,6 +502,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=20261124f"></script>
+  <script type="module" src="/static/main.js"></script>
 </body>
 </html>

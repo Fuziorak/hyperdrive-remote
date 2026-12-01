@@ -1,5 +1,5 @@
 """
-Journal de course → debug.log (source "race").
+Journal de course → logs/debug.log (source "race").
 
 Pour chaque course : un bloc RACE START (config du code + état de la voiture), une ligne
 par trait mesuré, chaque consigne de vitesse/feux envoyée, les changements d'état de la
@@ -22,7 +22,7 @@ from typing import Any
 import debug_log
 
 _SRC = "race"
-_ROOT = Path(__file__).resolve().parent
+_ROOT = Path(__file__).resolve().parent.parent
 
 # Champs d'état voiture suivis (log seulement si changement)
 _CAR_FIELDS = ("status", "connected", "onTrack", "batteryLevel", "charging", "speed", "rssi")
@@ -106,7 +106,6 @@ class RaceJournal:
             "turnSpeed": getattr(tr, "turn_speed", None),
             "preturnSpeed": getattr(tr, "preturn_speed", None),
             "lookaheadSegments": getattr(tr, "lookahead_segments", None),
-            "brakeStrengthPct": getattr(tr, "brake_strength_pct", None),
         }
         try:
             prof = tr.race_profile()

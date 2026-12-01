@@ -2,13 +2,13 @@
 
 Interface web event-driven pour piloter les véhicules Anki Overdrive via MQTT (réseau `hyperdrive` — UNIFR).
 
-**Repo :** [github.com/Fuziorak/hyperdrive-remote](https://github.com/Fuziorak/hyperdrive-remote)
+**Repo :** [github.com/Fuziorak/hyperdrive-remote](https://github.com/Fuziorak/hyperdrive-remote) · **Doc technique :** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ## Prérequis
 
-1. Rejoindre le Wi‑Fi **SSID `hyperdrive`**
-2. Broker MQTT : `10.42.0.1:1883` (user MQTT Explorer : `Your_mom`, souvent sans mot de passe)
-3. Python 3.10+
+1. Rejoindre le Wi‑Fi **SSID `hyperdrive`**.
+2. Broker MQTT : `10.42.0.1:1883` (utilisateur `Your_mom`, sans mot de passe en général).
+3. Python 3.10+.
 
 ## Installation
 
@@ -20,78 +20,84 @@ pip install -r requirements.txt
 
 ## Lancer
 
-**Windows (recommandé) :** double-clic sur le raccourci bureau, ou :
+**Windows :** double-clic sur `launchers/start_hyperdrive.vbs` (ou sur un raccourci bureau vers ce fichier). Le lanceur arrête une ancienne instance, démarre le serveur sans console et ouvre le navigateur.
 
-```bash
-wscript start_hyperdrive.vbs
-```
+**macOS :** double-clic sur `launchers/Launch Hyperdrive Apple.command`. Au premier lancement, il crée un environnement `.venv` à la racine du projet et installe les dépendances (Internet requis). Ensuite, il démarre le serveur et ouvre le navigateur.
 
-**macOS (Apple) :** double-clic sur `Launch Hyperdrive Apple.command`. Il crée tout seul un environnement `.venv`, installe les dépendances (internet requis au 1er lancement), démarre le serveur et ouvre le navigateur. Prérequis : Python 3 (`brew install python` ou python.org).
 - Si macOS refuse : clic droit sur le fichier → **Ouvrir** → **Ouvrir** (une seule fois).
-- Si « permission refusée » (cas du ZIP téléchargé sur GitHub) : dans le Terminal, `chmod +x "Launch Hyperdrive Apple.command"`. Avec `git clone`, ce n'est pas nécessaire.
-- Garder la fenêtre Terminal ouverte pendant l'utilisation ; la fermer arrête le serveur.
+- Si « permission refusée » (ZIP téléchargé depuis GitHub) : `chmod +x "launchers/Launch Hyperdrive Apple.command"`.
+- Garde la fenêtre Terminal ouverte : la fermer arrête le serveur.
 
-**Manuel :**
-
-```bash
-python app.py
-```
-
-Puis ouvrir [http://127.0.0.1:5050](http://127.0.0.1:5050).
-
-**Test MQTT seul (sur le Wi‑Fi hyperdrive) :**
+**Manuel (depuis la racine du projet) :**
 
 ```bash
-python test_mqtt.py
+python backend/app.py
 ```
 
-## Journal de course (`debug.log`)
+Puis ouvre [http://127.0.0.1:5050](http://127.0.0.1:5050).
 
-Chaque course est journalisée dans `debug.log` avec `"source": "race"` et un `raceId` (ex. `R20261124-134918`) :
+**Tester seulement la connexion MQTT** (sur le Wi‑Fi hyperdrive) :
 
-- `RACE START` : heure, voiture (batterie, onTrack, rssi…), config du code (révision git, vitesses ligne droite / virage / avant-virage, profil par bout, carte, hold…).
-- `trait` : une ligne par trait mesuré (dt, bout terminé → suivant, L/R mesuré vs attendu, ratio, `matched`, vitesse commandée, état voiture, `flag` si trait perdu ou parasite suspecté).
-- `CMD vitesse` / `CMD feux` : chaque consigne envoyée à la voiture (les renvois Hold identiques sont comptés, pas listés).
-- `CAR état` : changements d'état de la voiture (onTrack, batterie, vitesse mesurée, rssi…).
-- `CONFLIT D'INTENTION` : un autre appareil du broker a commandé la même voiture.
-- `RACE STOP` : raison (Stop / cockpit a repris la main / nouvelle course), durée, nombre de traits, % de traits cohérents avec la carte, premier trait décalé, résumé des commandes.
-
-Filtrer par exemple : `rg '"source": "race"' debug.log`.
+```bash
+python tools/test_mqtt.py
+```
 
 ## Utilisation
 
-1. **Connecter MQTT**
-2. **Scanner les véhicules** (discover) — ou saisir un ID manuellement
-3. Assigne chaque véhicule à la **piste A** et/ou **piste B**
-4. **Connecter** dans chaque cockpit, puis piloter (vitesse / voie / feux)
+L'interface a trois vues.
 
-### Mode course
-- **Départ** / **Tour** / **Fin chrono** / **Reset**
-- **STOP ALL** coupe la vitesse des deux pistes
+**Pilotage**
+- La connexion MQTT et le scan des véhicules sont automatiques au démarrage.
+- Clique un véhicule du garage (vue Config) pour l'assigner à la piste A, puis B. Les boutons A/B forcent la piste.
+- Chaque cockpit : vitesse, voie, feux (presets ou réglage par canal), **Hold** (republication 1–10 Hz), **Sync** (réaffirme les consignes), **STOP**.
+- **Clavier WASD** : W/S vitesse, A/D voie (touches maintenues), Espace = valeurs par défaut, 1/2 = piste A/B.
+- Une bannière s'affiche si un autre appareil du broker commande la même voiture.
 
-### Profils
-- Intégrés : `Course`, `Feux rouge`, `Flag tail flash`
-- Sauve tes propres configs (localStorage navigateur) puis applique sur A, B ou A+B
+**Course**
+- **Mapper** (piste officielle Anki Overdrive) : la voiture de la piste A fait 2 tours à 300 max. Laisse **Nombre de bouts = 0 (auto)** : le tour se ferme au 2ᵉ passage sur la ligne de départ. Sinon, indique le nombre de traits par tour (la pièce départ/arrivée compte pour 2). Ensuite, **Sauver** la map sous un nom.
+- Le statut du circuit fait le bilan des virages (ex. `6 D / 2 G ✓`). Une boucle fermée fait 360°. Si un ⚠ s'affiche, la voiture a mal lu une pièce : clique-la sur le circuit et corrige-la (Droit / ↰ Gauche / ↱ Droite ; Auto annule la correction). Les pièces corrigées apparaissent en pointillés.
+- **Course map** : choisis une map sauvegardée, règle les vitesses (droits / bout avant virage / virages / nombre de bouts freinés), puis **Lancer**. Clique un segment du circuit pour choisir le départ.
+- En course, la position se recale automatiquement à chaque passage sur la ligne de départ (trait perdu ou départ mal choisi).
+- Toute commande manuelle (vitesse, voie, STOP) reprend immédiatement la main sur la course ou le mapping.
+- Le chronomètre (Départ / Tour / Fin / Reset) est manuel.
 
-Preset **Queue flash ★** = feux arrière clignotants (flag du tableau).
+**Config**
+- Garage, ajout manuel d'un ID, profils (intégrés + les tiens, stockés dans le navigateur), réglages du broker, fréquence du Hold, debug.
 
-## Architecture
+## Structure
 
 ```
-Navigateur (UI)
-    ↕ HTTP + WebSocket
-Flask bridge (app.py)
-    ↕
-Orchestrator event-driven (orchestrator.py)
-    ↕ MQTT intents / events
-Broker Hyperdrive → Host + Vehicles Anki
+backend/    serveur Python — app.py (Flask), mqtt_bridge.py, track_map.py, lights.py,
+            race_journal.py, debug_log.py
+frontend/   index.html, styles.css, modules JS (main.js = point d'entrée)
+maps/       map active (track.json) + last_course.txt
+courses/    maps sauvegardées (<nom>.json)
+launchers/  lanceurs Windows (.vbs/.bat/.ps1) et macOS (.command)
+tools/      test_mqtt.py
+docs/       ARCHITECTURE.md
+logs/       debug.log (généré, non versionné)
 ```
 
-- Pas de couplage dur véhicule ↔ UI
-- Subscriptions MQTT créées dynamiquement à la découverte / sélection
-- Intents publiés sur `Anki/Hosts/U/{host}/I/{caller}` et `Anki/Vehicles/U/{id}/I/{caller}`
+```
+Navigateur ⇄ HTTP + WebSocket ⇄ backend/app.py ⇄ MqttBridge (+ TrackController) ⇄ MQTT ⇄ Host Hyperdrive → voitures
+```
 
-## Docs utiles sur le lab
+Détails (topics, payloads, API, algorithmes de mapping et de course) : [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Journal de debug (`logs/debug.log`)
+
+Une ligne JSON par événement. Chaque course est journalisée avec `"source": "race"` et un `raceId` (ex. `R20261124-134918`) :
+
+- `RACE START` : heure, état de la voiture, configuration du code (révision git, vitesses, profil par bout, carte, Hold).
+- `trait` : une ligne par trait mesuré (L/R mesuré vs attendu, ratio, `matched`, drapeau si trait perdu ou parasite suspecté).
+- `CMD vitesse` / `CMD feux` : chaque consigne envoyée (les renvois Hold identiques sont comptés, pas listés).
+- `CAR état` : changements d'état de la voiture.
+- `CONFLIT D'INTENTION` : un autre appareil a commandé la même voiture.
+- `RACE STOP` : raison, durée, pourcentage de traits cohérents avec la carte, résumé des commandes.
+
+Filtrer : `rg '"source": "race"' logs/debug.log`.
+
+## Docs du lab
 
 - API : `http://10.42.0.1:9001`
 - Web : `http://10.42.0.1:18443`

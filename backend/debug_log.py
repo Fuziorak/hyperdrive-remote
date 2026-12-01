@@ -1,7 +1,7 @@
 """
 Persistent debug logger for Hyperdrive Remote.
 
-Writes to debug.log next to the app so you can reproduce on Wi-Fi hyperdrive,
+Writes JSON lines to logs/debug.log so you can reproduce on Wi-Fi hyperdrive,
 then read the file later on another network.
 """
 
@@ -17,7 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-LOG_PATH = Path(__file__).resolve().parent / "debug.log"
+LOG_PATH = Path(__file__).resolve().parent.parent / "logs" / "debug.log"
+LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 _lock = threading.Lock()
 _session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
 
@@ -152,8 +153,13 @@ def session_banner(extra: dict[str, Any] | None = None) -> None:
         logFile=str(LOG_PATH),
         **(extra or {}),
     )
-    try:
-        net = collect_network_snapshot()
-        info("system", "network snapshot at session start", **net)
-    except Exception as exc:
-        exception("system", "network snapshot failed", exc)
+
+    # Diagnostic réseau (ping + sondes TCP, jusqu'à ~10 s hors lab) en arrière-plan :
+    # il ne doit pas retarder le démarrage du serveur.
+    def _snapshot() -> None:
+        try:
+            info("system", "network snapshot at session start", **collect_network_snapshot())
+        except Exception as exc:
+            exception("system", "network snapshot failed", exc)
+
+    threading.Thread(target=_snapshot, name="net-snapshot", daemon=True).start()

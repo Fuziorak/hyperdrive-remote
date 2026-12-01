@@ -1,12 +1,17 @@
 """
-Minimal MQTT bridge — same settings as MQTT Explorer "University".
+Pont MQTT ↔ application (seul orchestrateur actif) — mêmes réglages que MQTT Explorer.
 
-Goal: get a reliable CONNACK first. Everything else is secondary.
+- Connexion / reconnexion au broker du lab (backoff + watchdog).
+- Intents publiés sur Anki/Hosts/U/... et Anki/Vehicles/U/{id}/I/{callerId}.
+- Événements MQTT entrants → état véhicules + TrackController (mapping / course).
+- Hold : republication périodique des consignes (broker partagé).
+- Détection des intents d'autres clients sur nos voitures (conflits).
 """
 
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
 import uuid
@@ -15,7 +20,7 @@ from typing import Any, Callable
 import paho.mqtt.client as mqtt
 
 import debug_log
-from mqtt_util import mqtt_rc_ok, mqtt_rc_str
+import lights as lights_lib
 from track_map import TrackController
 
 Listener = Callable[[dict[str, Any]], None]
@@ -34,6 +39,21 @@ _HOLD_MAX_HZ = 10.0
 _CONFLICT_TTL_S = 4.0
 # Feux : republication Hold moins fréquente que la vitesse (évite spam LED).
 _HOLD_LIGHTS_EVERY_N = 6
+
+
+def mqtt_rc_ok(reason_code: Any) -> bool:
+    """True quand le ReasonCode paho 2.x (CONNACK / disconnect) signifie succès."""
+    if reason_code is None:
+        return False
+    if hasattr(reason_code, "is_failure"):
+        try:
+            return not bool(reason_code.is_failure)
+        except Exception:
+            pass
+    try:
+        return int(reason_code) == 0
+    except (TypeError, ValueError):
+        return str(reason_code).lower() in {"0", "success", "normal disconnection"}
 
 
 class MqttBridge:
@@ -78,8 +98,9 @@ class MqttBridge:
         self._reconnect_failures = 0
         self._reconnect_pending = False
         self._conflicts: dict[str, dict[str, Any]] = {}
+        # Topics véhicule déjà vus (journalisés une fois avec un exemple de payload)
+        self._seen_vehicle_topics: set[str] = set()
         self.track = TrackController(self._emit)
-        self._race_brake_timer: threading.Timer | None = None
         self._race_last_cmd_speed: int | None = None
         self._race_light_mode: str | None = None
         self._map_strobe_timer: threading.Timer | None = None
@@ -93,22 +114,6 @@ class MqttBridge:
     @property
     def is_connected(self) -> bool:
         return self._connected
-
-    @property
-    def broker_host(self) -> str:
-        return self.host
-
-    @property
-    def broker_port(self) -> int:
-        return self.port
-
-    @property
-    def mqtt_username(self) -> str:
-        return self.username
-
-    @property
-    def mqtt_password(self) -> str:
-        return self.password
 
     def configure(
         self,
@@ -130,8 +135,6 @@ class MqttBridge:
             self.password = mqtt_password
 
     def broker_reachable(self, timeout_s: float = 0.8) -> bool:
-        import socket
-
         try:
             with socket.create_connection((self.host, self.port), timeout=timeout_s):
                 return True
@@ -166,7 +169,7 @@ class MqttBridge:
 
     def connect_broker(self, force: bool = False) -> dict[str, Any]:
         """
-        Same auth/path as test_mqtt.py (validated yesterday on lab Wi‑Fi).
+        Same auth/path as tools/test_mqtt.py (validated on lab Wi‑Fi).
         Avoid killing an in-flight handshake — that caused phantom 'disconnected' UI.
         """
         self._want_connected = True
@@ -301,13 +304,17 @@ class MqttBridge:
         self._subscribe_vehicle(vehicle_id)
         self._emit({"type": "vehicleDiscovered", "vehicleId": vehicle_id, "model": model or "manual"})
 
+    def _publish_vehicle(self, vehicle_id: str, intent_type: str, payload: dict[str, Any]) -> None:
+        """VehicleIntent sur Anki/Vehicles/U/{id}/I/{callerId}."""
+        self._publish(
+            f"Anki/Vehicles/U/{vehicle_id}/I/{self.caller_id}",
+            {"type": intent_type, "payload": payload},
+        )
+
     def connect_vehicle(self, vehicle_id: str, enable: bool = True) -> None:
         self._subscribe_vehicle(vehicle_id)
         self._remember(vehicle_id, connect=bool(enable))
-        self._publish(f"Anki/Vehicles/U/{vehicle_id}/I/{self.caller_id}", {
-            "type": "connect",
-            "payload": {"value": enable},
-        })
+        self._publish_vehicle(vehicle_id, "connect", {"value": enable})
 
     def set_speed(
         self,
@@ -323,7 +330,6 @@ class MqttBridge:
         """
         if manual:
             yielded = self.track.yield_to_manual(vehicle_id)
-            self._cancel_race_brake()
             if "race" in (yielded.get("stopped") or []):
                 self._race_last_cmd_speed = None
                 self._race_light_mode = None
@@ -333,19 +339,8 @@ class MqttBridge:
         if int(velocity) <= 0 and self._hold_enabled.get(vehicle_id):
             self.set_hold(vehicle_id, False)
 
-    def _cancel_race_brake(self) -> None:
-        timer = self._race_brake_timer
-        self._race_brake_timer = None
-        if timer is not None:
-            try:
-                timer.cancel()
-            except Exception:
-                pass
-
     def _set_race_lights(self, vehicle_id: str, mode: str) -> None:
         """Feux course : Queue flash uniquement au frein ; strobe sans arrière à l'accélération."""
-        from orchestrator import LIGHT_CHANNELS, _default_light
-
         mode_l = (mode or "").lower()
         if mode_l not in {"tailflash", "strobe", "off"}:
             return
@@ -358,12 +353,7 @@ class MqttBridge:
                 self.apply_light_preset(vehicle_id, "tailflash")
             elif mode_l == "strobe":
                 # Accélération : strobe sans queue / couleur frein
-                lights = {ch: _default_light("off") for ch in LIGHT_CHANNELS}
-                for ch in LIGHT_CHANNELS:
-                    if ch == "tail":
-                        continue
-                    lights[ch] = {"effect": "strobe", "start": 0, "end": 15, "frequency": 30}
-                self.set_lights(vehicle_id, lights)
+                self.set_lights(vehicle_id, lights_lib.strobe_without_tail())
             else:
                 self.apply_light_preset(vehicle_id, "off")
             self._emit(
@@ -392,63 +382,25 @@ class MqttBridge:
             self._set_race_lights(vehicle_id, "tailflash")
 
     def _apply_race_plan(self, vehicle_id: str, plan: dict[str, Any] | None) -> None:
-        """Droit: accélère en entrée puis frein anticipé. Virage: croisière fixe."""
-        self._cancel_race_brake()
+        """Applique la vitesse d'entrée du bout (profil précalculé par TrackController)."""
         if not plan:
             return
         entry = int(plan.get("entrySpeed") or 0)
-        brake = int(plan.get("brakeSpeed") or entry)
-        delay_ms = plan.get("brakeAfterMs")
-        seg_idx = int(plan.get("segmentIndex", -1))
-        is_straight = bool(plan.get("isStraight"))
         prev = self._race_last_cmd_speed
-        # Profil précalculé : on applique juste la vitesse du bout.
         # Décélération franche (avant virage), accélération franche (droit), sinon maintien.
         if prev is not None and entry < int(prev) - 15:
             accel = 2000
         elif prev is not None and entry > int(prev) + 15:
-            accel = 1600 if is_straight else 1000
+            accel = 1600 if plan.get("isStraight") else 1000
         else:
             accel = 1400
         self.set_speed(vehicle_id, entry, accel, manual=False)
         self._race_lights_for_speed_change(vehicle_id, entry)
-        # Frein mi-parcours uniquement sur les droits (jamais accélérer dans un virage)
-        if not is_straight or not delay_ms or brake >= entry:
-            return
-
-        def _fire() -> None:
-            try:
-                if not self.track.race_active:
-                    return
-                if int(self.track.current_segment) != seg_idx:
-                    return
-                if (self.track.race_vehicle or "").upper() != str(vehicle_id).upper():
-                    return
-                self.set_speed(vehicle_id, brake, 2000, manual=False)
-                self._race_lights_for_speed_change(vehicle_id, brake)
-                self._emit(
-                    {
-                        "type": "raceBrakeApplied",
-                        "vehicleId": vehicle_id,
-                        "segmentIndex": seg_idx,
-                        "brakeSpeed": brake,
-                        "brakeAfterMs": delay_ms,
-                        "brakeAtFraction": plan.get("brakeAtFraction"),
-                    }
-                )
-            except Exception as exc:
-                debug_log.warn("mqtt", "race mid-brake failed", error=str(exc))
-
-        timer = threading.Timer(float(delay_ms) / 1000.0, _fire)
-        timer.daemon = True
-        self._race_brake_timer = timer
-        timer.start()
 
     def _publish_speed(self, vehicle_id: str, velocity: int, acceleration: int) -> None:
-        self._publish(f"Anki/Vehicles/U/{vehicle_id}/I/{self.caller_id}", {
-            "type": "speed",
-            "payload": {"velocity": int(velocity), "acceleration": int(acceleration)},
-        })
+        self._publish_vehicle(
+            vehicle_id, "speed", {"velocity": int(velocity), "acceleration": int(acceleration)}
+        )
 
     def set_lane(
         self,
@@ -470,53 +422,21 @@ class MqttBridge:
         if offset_from_center is not None:
             payload["offsetFromCenter"] = float(offset_from_center)
         self._remember(vehicle_id, lane=payload)
-        self._publish(f"Anki/Vehicles/U/{vehicle_id}/I/{self.caller_id}", {
-            "type": "lane",
-            "payload": payload,
-        })
+        self._publish_vehicle(vehicle_id, "lane", payload)
 
     def cancel_lane(self, vehicle_id: str) -> None:
-        self._publish(f"Anki/Vehicles/U/{vehicle_id}/I/{self.caller_id}", {
-            "type": "cancelLane",
-            "payload": {"value": True},
-        })
+        self._publish_vehicle(vehicle_id, "cancelLane", {"value": True})
 
     def set_lights(self, vehicle_id: str, lights: dict[str, Any]) -> None:
         self._remember(vehicle_id, lights=lights)
-        self._publish(f"Anki/Vehicles/U/{vehicle_id}/I/{self.caller_id}", {
-            "type": "lights",
-            "payload": lights,
-        })
+        self._publish_vehicle(vehicle_id, "lights", lights)
 
     def apply_light_preset(self, vehicle_id: str, preset: str) -> None:
-        from orchestrator import LIGHT_CHANNELS, _default_light
-
-        lights = {ch: _default_light("off") for ch in LIGHT_CHANNELS}
-        p = (preset or "off").lower()
-        if p == "green":
-            lights["frontGreen"] = _default_light("steady")
-            lights["engineGreen"] = _default_light("steady")
-        elif p == "red":
-            lights["frontRed"] = _default_light("steady")
-            lights["engineRed"] = _default_light("steady")
-            lights["tail"] = _default_light("steady")
-        elif p == "blue":
-            lights["engineBlue"] = _default_light("steady")
-        elif p == "police":
-            lights["frontRed"] = {"effect": "flash", "start": 0, "end": 15, "frequency": 20}
-            lights["frontGreen"] = {"effect": "flash", "start": 0, "end": 15, "frequency": 20}
-            lights["engineBlue"] = {"effect": "flash", "start": 0, "end": 15, "frequency": 15}
-        elif p == "tailflash":
-            lights["tail"] = {"effect": "flash", "start": 0, "end": 15, "frequency": 12}
-        elif p == "strobe":
-            for ch in LIGHT_CHANNELS:
-                lights[ch] = {"effect": "strobe", "start": 0, "end": 15, "frequency": 30}
-        self.set_lights(vehicle_id, lights)
+        self.set_lights(vehicle_id, lights_lib.preset_lights(preset))
         self._remember(vehicle_id, lightPreset=preset)
 
     def panic_stop(self, vehicle_id: str) -> None:
-        # STOP = priorité absolue : coupe automation, timers course, Hold vitesse non nulle
-        self._cancel_race_brake()
+        # STOP = priorité absolue : coupe automation et Hold
         if self._hold_enabled.get(vehicle_id):
             self.set_hold(vehicle_id, False)
         self.set_speed(vehicle_id, 0, 2000, manual=True)
@@ -547,15 +467,7 @@ class MqttBridge:
             speed_ok = False
             speed_error = str(exc)
             debug_log.warn("mqtt", "mapping speed publish failed", error=speed_error, vehicleId=vehicle_id)
-        out = {
-            **out,
-            "speed": spd,
-            "speedOk": speed_ok,
-            "speedError": speed_error,
-            "mapping": True,
-            "track": self.track.snapshot(),
-        }
-        return out
+        return {**out, "speed": spd, "speedOk": speed_ok, "speedError": speed_error}
 
     def stop_mapping(self, finalize: bool = False) -> dict[str, Any]:
         vid = self.track.mapping_vehicle
@@ -631,7 +543,6 @@ class MqttBridge:
 
     def stop_mapped_race(self) -> dict[str, Any]:
         vid = self.track.race_vehicle
-        self._cancel_race_brake()
         out = self.track.stop_race()
         self._race_last_cmd_speed = None
         if vid:
@@ -652,10 +563,7 @@ class MqttBridge:
         cfg = self._desired.get(vehicle_id) or {}
         applied: dict[str, Any] = {}
         if cfg.get("connect"):
-            self._publish(f"Anki/Vehicles/U/{vehicle_id}/I/{self.caller_id}", {
-                "type": "connect",
-                "payload": {"value": True},
-            })
+            self._publish_vehicle(vehicle_id, "connect", {"value": True})
             applied["connect"] = True
         if "velocity" in cfg:
             # Remember + publish without toggling hold (caller may be reconnect).
@@ -692,10 +600,7 @@ class MqttBridge:
         self._emit({"type": "holdHzSet", "holdHz": self._hold_hz})
         return {"ok": True, "holdHz": self._hold_hz}
 
-    def set_hold(self, vehicle_id: str, enabled: bool, interval_s: float | None = None) -> None:
-        # Compat : interval_s → Hz si fourni (ex. 0.35 s ≈ 2.86 Hz)
-        if interval_s is not None and float(interval_s) > 0:
-            self._hold_hz = max(_HOLD_MIN_HZ, min(_HOLD_MAX_HZ, 1.0 / float(interval_s)))
+    def set_hold(self, vehicle_id: str, enabled: bool) -> None:
         self._hold_enabled[vehicle_id] = bool(enabled)
         stats = self._hold_stats.setdefault(
             vehicle_id, {"sent": 0, "lastSentAt": None, "active": False}
@@ -754,12 +659,12 @@ class MqttBridge:
                 "mqtt",
                 "on_connect",
                 ok=ok,
-                reason=mqtt_rc_str(reason_code),
+                reason=str(reason_code),
                 flags=str(flags),
                 sessionPresent=getattr(flags, "session_present", None),
             )
             if not ok:
-                failed_reason.append(mqtt_rc_str(reason_code))
+                failed_reason.append(str(reason_code))
                 self._connecting = False
                 connected.set()
                 return
@@ -788,11 +693,11 @@ class MqttBridge:
             self._emit({"type": "mqttConnected", "broker": f"{self.host}:{self.port}"})
 
         def on_disconnect(c, userdata, flags, reason_code, properties=None):
-            debug_log.warn("mqtt", "on_disconnect", reason=mqtt_rc_str(reason_code))
+            debug_log.warn("mqtt", "on_disconnect", reason=str(reason_code))
             self._connected = False
             self._connecting = False
             self._reconnect_failures += 1
-            self._emit({"type": "mqttDisconnected", "reason": mqtt_rc_str(reason_code)})
+            self._emit({"type": "mqttDisconnected", "reason": str(reason_code)})
             # Recreate clean client (same approach as re-running test_mqtt.py)
             if self._want_connected:
                 self._schedule_reconnect()
@@ -817,46 +722,33 @@ class MqttBridge:
         with self._lock:
             self._client = client
 
-        try:
-            # Exact order that worked in test_mqtt.py yesterday
-            client.connect(self.host, self.port, keepalive=60)
-            client.loop_start()
-            if not connected.wait(timeout=12):
-                debug_log.error("mqtt", "CONNACK timeout")
-                self._connecting = False
-                self._reconnect_failures += 1
-                self._emit({"type": "mqttError", "message": "CONNACK timeout (12s)"})
-                if self._client is client:
-                    with self._lock:
-                        to_drop = self._detach_client_unlocked()
-                    self._close_client(to_drop)
-                if self._want_connected:
-                    self._schedule_reconnect()
-                return
-            if failed_reason:
-                msg = f"MQTT rejected: {failed_reason[0]}"
-                debug_log.error("mqtt", msg)
-                self._connecting = False
-                self._reconnect_failures += 1
-                self._emit({"type": "mqttError", "message": msg})
-                if self._client is client:
-                    with self._lock:
-                        to_drop = self._detach_client_unlocked()
-                    self._close_client(to_drop)
-                if self._want_connected:
-                    self._schedule_reconnect()
-                return
-        except Exception as exc:
-            debug_log.exception("mqtt", "connect_sync failed", exc)
+        def fail(message: str, *, level: str = "ERROR", exc: BaseException | None = None) -> None:
+            if exc is not None:
+                debug_log.exception("mqtt", "connect_sync failed", exc)
+            else:
+                debug_log.write(level, "mqtt", message)
             self._connecting = False
             self._reconnect_failures += 1
-            self._emit({"type": "mqttError", "message": f"connect failed: {exc}"})
+            self._emit({"type": "mqttError", "message": message})
             if self._client is client:
                 with self._lock:
                     to_drop = self._detach_client_unlocked()
                 self._close_client(to_drop)
             if self._want_connected:
                 self._schedule_reconnect()
+
+        try:
+            # Même ordre que tools/test_mqtt.py (validé sur le Wi‑Fi du lab)
+            client.connect(self.host, self.port, keepalive=60)
+            client.loop_start()
+            got_connack = connected.wait(timeout=12)
+        except Exception as exc:
+            fail(f"connect failed: {exc}", exc=exc)
+            return
+        if not got_connack:
+            fail("CONNACK timeout (12s)")
+        elif failed_reason:
+            fail(f"MQTT rejected: {failed_reason[0]}")
 
     def _detach_client_unlocked(self) -> Any:
         """Clear client refs under lock; caller must _close_client outside the lock."""
@@ -1038,17 +930,8 @@ class MqttBridge:
                 prev["status"] = status
             self._vehicles[vid] = prev
             snap = dict(prev)
-        # Announce only once — battery spam was flooding WS + killing responsiveness.
-        if is_new and vid not in self._announced:
-            self._announced.add(vid)
-            self._subscribe_vehicle(vid)
-            self._emit({
-                "type": "vehicleDiscovered",
-                "vehicleId": vid,
-                "model": snap.get("model"),
-                "rssi": snap.get("rssi"),
-            })
-        elif announce and vid not in self._announced:
+        # Annonce une seule fois (le spam batterie inondait le WS et l'UI).
+        if (is_new or announce) and vid not in self._announced:
             self._announced.add(vid)
             self._subscribe_vehicle(vid)
             self._emit({
@@ -1155,6 +1038,12 @@ class MqttBridge:
                 self._handle_foreign_intent(vid, foreign_caller, payload if isinstance(payload, dict) else {})
                 return
             self._upsert_vehicle(vid)
+            # Inventaire des événements publiés par le host (ex. ID de pièce de piste) :
+            # chaque nouveau topic est noté une fois dans debug.log avec un exemple.
+            suffix = "/".join(parts[4:])
+            if suffix not in self._seen_vehicle_topics:
+                self._seen_vehicle_topics.add(suffix)
+                debug_log.info("mqtt", "nouveau topic véhicule", topic=f"Anki/Vehicles/U/<id>/{suffix}", sample=payload)
             leaf = parts[-1]
             parent = parts[-2] if len(parts) >= 2 else ""
             # Exact: …/E/wheelDistance

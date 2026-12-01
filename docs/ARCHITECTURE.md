@@ -1,0 +1,234 @@
+# Hyperdrive Remote — architecture technique
+
+Ce document décrit comment fonctionne le programme et quelles informations circulent (MQTT, HTTP, WebSocket, UI). Il sert aussi de contexte projet à coller dans un assistant IA.
+
+## 1. But
+
+Interface web « remote » pour piloter des voitures Anki Overdrive sur le réseau du lab UNIFR (Wi‑Fi `hyperdrive`). Le remote :
+
+- se connecte au broker MQTT du lab ;
+- découvre les voitures et en assigne jusqu'à 2 (pistes A et B) ;
+- envoie des commandes (connexion, vitesse, voie, feux) ;
+- affiche la télémétrie ;
+- cartographie la piste à partir des événements `wheelDistance` ;
+- lance une course automatique sur une map sauvegardée.
+
+Ce n'est pas le firmware Anki : c'est un pont Flask + MQTT + UI navigateur.
+
+## 2. Vue d'ensemble
+
+```
+Navigateur  (frontend/ : index.html + modules ES)
+    │  REST /api/*   +   WebSocket /ws (événements)
+    ▼
+backend/app.py          Flask : routes, diffusion WebSocket, démarrage
+    │
+backend/mqtt_bridge.py  MqttBridge : client MQTT, intents, Hold, conflits, feux de course
+backend/track_map.py    TrackController : mapping 2 tours, géométrie, profil de course
+backend/lights.py       canaux / effets / presets de feux
+backend/race_journal.py journal de course → logs/debug.log
+backend/debug_log.py    journal JSON lignes → logs/debug.log
+    │  MQTT publish / subscribe
+    ▼
+Broker du lab 10.42.0.1:1883 (user « Your_mom », mot de passe vide) — host id « hyperdrive »
+    ▼
+Host Anki Hyperdrive → voitures en Bluetooth
+```
+
+`MqttBridge` est le seul orchestrateur. L'ancien `orchestrator.py` (une première version jamais branchée) a été supprimé ; seules ses constantes de feux ont été gardées, dans `lights.py`.
+
+### Arborescence
+
+| Dossier | Contenu |
+|---|---|
+| `backend/` | Serveur Python (voir ci-dessus). Point d'entrée : `backend/app.py`. |
+| `frontend/` | `index.html`, `styles.css` et les modules JS (voir §6). Servis sous `/static/`. |
+| `maps/` | Map active `track.json` + `last_course.txt` (nom de la dernière course chargée). |
+| `courses/` | Bibliothèque des maps nommées, un `<nom>.json` par course. |
+| `launchers/` | Lanceurs Windows (`.vbs` / `.bat` → `launch.ps1`) et macOS (`.command`). |
+| `tools/` | `test_mqtt.py` : test de connexion au broker, indépendant du serveur. |
+| `docs/` | Cette documentation. |
+| `logs/` | `debug.log` (généré, ignoré par git). |
+
+`maps/` et `courses/` sont séparés pour qu'une course nommée « track » ou « last_course » ne puisse pas écraser l'état actif.
+
+## 3. MQTT : ce qu'on reçoit (subscribe)
+
+Convention Hyperdrive :
+
+- `Anki/<Domaine>/U/<id>/S/...` = état (State)
+- `Anki/<Domaine>/U/<id>/E/...` = événement (Event)
+- `Anki/<Domaine>/U/<id>/I/<callerId>` = intent (commande)
+
+Abonnements de base (à chaque connexion) :
+
+- `Anki/Hosts/U/+/E/#`, `Anki/Hosts/U/+/S/online`, `Anki/Hosts/U/+/S/discover`
+- `Anki/Hosts/U/+/E/vehicle/discovered/+` : découverte d'un véhicule
+- `Anki/Vehicles/U/+/S/online`, `Anki/Vehicles/U/+/S/status`
+- `Anki/Vehicles/U/+/E/wheelDistance` : essentiel pour le mapping, la course et le test de latence
+- `Anki/Vehicles/U/+/I/+` : intents des **autres** clients, pour détecter les conflits
+
+Par véhicule connu : `S/onTrack`, `S/battery/level`, `E/#`. Un abonnement global `…/S/#` est volontairement évité : la batterie publie trop souvent et le broker coupait la connexion.
+
+`wheelDistance` vaut `{ "left": float, "right": float }`, la distance parcourue depuis le trait précédent :
+
+- `right < left` : virage à droite
+- `left < right` : virage à gauche
+- valeurs proches : ligne droite
+
+## 4. MQTT : ce qu'on publie (intents)
+
+Le caller ID est généré au démarrage (`rc-xxxxxxxx`) et affiché dans l'UI.
+
+| Intent | Topic | Payload |
+|---|---|---|
+| discover | `Anki/Hosts/U/I/{callerId}` et `Anki/Hosts/U/{hostId}/I/{callerId}` | `{"type":"discover","payload":{"value":bool}}` |
+| connect | `Anki/Vehicles/U/{id}/I/{callerId}` | `{"type":"connect","payload":{"value":bool}}` |
+| speed | idem | `{"type":"speed","payload":{"velocity":0..1000,"acceleration":int}}` |
+| lane | idem | `{"type":"lane","payload":{"velocity","acceleration","offset"(±68)[,"offsetFromCenter"]}}` |
+| cancelLane | idem | `{"type":"cancelLane","payload":{"value":true}}` |
+| lights | idem | `{"type":"lights","payload":{<canal>:{effect,start,end,frequency}}}` |
+
+- Canaux : `frontGreen`, `frontRed`, `tail`, `engineRed`, `engineGreen`, `engineBlue`.
+- Effets : `off`, `steady`, `fade`, `pulse`, `flash`, `strobe`.
+- Presets (`lights.py`) : `off`, `green`, `red`, `blue`, `police`, `tailFlash` (queue en flash), `strobe`.
+
+**Hold** (case à cocher du cockpit) : le bridge republie la dernière vitesse mémorisée à 1–10 Hz (3 Hz par défaut), et les feux tous les 6 ticks. Les changements de voie ne sont jamais republiés.
+
+**Assert / Sync** : renvoie connect + vitesse + voie + feux mémorisés, pour reprendre la main sur le broker partagé.
+
+**Conflits** : un intent d'un autre callerId sur une de nos voitures, qui contredit notre consigne (vitesse ±15, voie ±2, feux, déconnexion), déclenche l'événement `intentConflict`. Il s'affiche en bannière dans le cockpit pendant environ 4 s. On voit le callerId, pas la personne.
+
+## 5. HTTP / WebSocket (UI ↔ Flask)
+
+Les erreurs renvoient `{"ok": false, "error": "..."}` avec le code HTTP 400. Les routes `/api/track/*` et les commandes de vitesse, voie et STOP renvoient aussi `track` (snapshot de la piste).
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `/api/state` | snapshot global (MQTT, véhicules, Hold, conflits, piste) — interrogé toutes les 2,5 s en secours du WS |
+| GET | `/api/meta` | canaux, effets, presets de feux + valeurs par défaut du broker |
+| POST | `/api/broker/connect` · `/disconnect` | `{brokerHost, brokerPort, hostId, mqttUsername, mqttPassword, force}` |
+| GET | `/api/broker/ping` | broker joignable en TCP ? |
+| POST | `/api/discover` | `{enable}` |
+| POST | `/api/vehicles/manual` | ajout d'un ID à la main |
+| POST | `/api/vehicles/<id>/connect` · `speed` · `lane` · `cancel-lane` · `lights` · `panic` · `assert` · `hold` | commandes véhicule |
+| POST | `/api/hold/hz` | fréquence du Hold |
+| POST | `/api/track/latency` | test de latence |
+| POST | `/api/track/mapping/start` · `/stop` | mapping |
+| POST | `/api/track/start-segment` · `segment-speed` · `segment-turn` · `part-count` · `rebuild` | réglages de la map (`segment-turn` = corriger droit/gauche/droite) |
+| POST | `/api/track/race/settings` | `{straightMaxSpeed, turnSpeed, preturnSpeed, lookaheadSegments}` (champs optionnels) |
+| POST | `/api/track/race/start` · `/stop` | course auto |
+| GET / POST | `/api/track/courses`, `/courses/save` · `load` · `delete` | bibliothèque |
+| GET / POST | `/api/debug/info` · `client` · `clear` · `snapshot` | journal de debug |
+
+WebSocket `/ws`, Flask → UI, messages `{"type": ..., ...}` :
+
+- `hello` (avec le snapshot)
+- `mqttConnected`, `mqttDisconnected`, `mqttError`, `mqttOut`, `subscription`, `scanning`
+- `vehicleDiscovered`, `vehicleUpdate`, `wheelDistance`
+- `holdChanged`, `holdHzSet`, `holdTick`, `assertControl`, `intentConflict`
+- `mappingStarted`, `mappingSkippedFirst`, `mappingProgress`, `mappingLapClosed`, `mappingComplete`, `mappingCelebrate`, `mappingStopped`, `mappingCleared`, `partCountSet`
+- `latencyStarted`, `latencyResult`
+- `raceStarted`, `raceStopped`, `mapPosition`, `raceLights`, `raceSpeedsSet`
+- `mapUpdated`, `mapStartSegment`, `courseSaved`, `courseLoaded`, `courseDeleted`
+- `manualOverride` : une commande cockpit a coupé la course, le mapping ou la latence
+
+Le front sert ses fichiers avec `Cache-Control: no-cache` : après une mise à jour, un simple rechargement suffit, sans paramètre de cache-bust.
+
+## 6. Interface (frontend/)
+
+Trois vues : **Pilotage** (cockpits A/B + circuit), **Course** (chrono, maps, course auto) et **Config** (garage, profils, broker, debug).
+
+| Module | Rôle |
+|---|---|
+| `main.js` | point d'entrée : navigation entre vues, boutons globaux, `boot()` |
+| `state.js` | état partagé + constantes (profils intégrés, presets de feux) |
+| `ui.js` | `$`, toasts, journaux, champs protégés pendant la saisie (le poll n'écrase pas un slider qu'on manipule) |
+| `api.js` | `api()`, `post()`, `vehiclePost()`, `dbg()` |
+| `connection.js` | `applySnapshot`, WebSocket (une table de handlers par type d'événement), poll, connexion MQTT auto, Hold Hz |
+| `cockpit.js` | pistes A/B, garage, télémétrie, vitesse, voie, feux, Hold, STOP, profils (`localStorage`) |
+| `keyboard.js` | WASD maintenu (W/S vitesse, A/D voie), Espace = défauts (700 mm/s, voie 0), 1/2 = piste |
+| `track.js` | circuit SVG, mapping, maps nommées, réglages et lancement de la course auto |
+| `chrono.js` | chronomètre manuel (Départ / Tour / Fin / Reset), local uniquement |
+
+Le navigateur garde dans `localStorage` les véhicules assignés aux pistes A/B et les profils personnalisés.
+
+## 7. Mapping de piste (`track_map.py`) — piste officielle Anki Overdrive
+
+Sur la piste officielle, le véhicule publie un trait `wheelDistance` à chaque jonction de pièce : **1 trait = 1 pièce**. Exception : la pièce départ/arrivée donne 2 traits, ~32 cm puis ~22/22.
+
+Mesures relevées au lab (1ᵉʳ décembre) :
+
+| Pièce | L/R typique |
+|---|---|
+| Droite | ≈ 55/55 |
+| Virage | écart relatif \|L−R\|/moy. de 0,13 à 0,73 (R < L = virage à droite) |
+| Ligne de départ | 22/22, toujours la même et unique sur la piste |
+
+Algorithme :
+
+1. La première mesure après « Mapper » est ignorée (souvent un message MQTT retenu).
+2. **Tour 1** :
+   - `partCount = 0` (**auto**, par défaut) : le tour se ferme au 2ᵉ passage sur la ligne de départ. Le tour est recadré pour que le bout 0 soit la pièce juste après la ligne.
+   - `partCount = N` : le tour se ferme après exactement N traits.
+3. **Tour 2** : N mesures, comparées une à une au tour 1 (confiance 0–1, `matched`), puis fusion (moyenne L/R).
+4. **Classification** : un bout est « droit » si |L−R|/moyenne < 0,12, sinon un virage (sens = signe de L−R).
+5. **Dessin idéalisé** : un droit garde sa longueur mesurée ; un virage est une pièce officielle de 90° (rayon 28 cm, arc ≈ 44 cm, comme mesuré). L'écart de fermeture éventuel est réparti le long du tracé.
+6. **Bilan** `turnSummary` : une boucle fermée fait ±4 quarts de tour nets (0 pour un circuit en 8). Sinon l'UI affiche ⚠.
+7. **Correction manuelle** : `POST /api/track/segment-turn {index, turn: straight|left|right|auto}`. Le bout est marqué `turnLocked` et « Recalculer » le conserve.
+8. Fin : stop + strobe de 5 s, puis on propose un nom pour sauvegarder la map dans `courses/`.
+
+Pourquoi un modèle « pièces officielles » : sur les mêmes pièces, l'odométrie L−R varie trop d'un tour à l'autre. Sur deux tours enregistrés, le virage total mesuré valait 360° puis 180°, donc on ne peut pas en déduire l'angle exact. La distinction droit/virage, elle, est stable. Les anciennes maps (modèle « papier ») sont redessinées automatiquement au chargement.
+
+Le bridge note dans `debug.log` chaque nouveau topic véhicule (`nouveau topic véhicule`) avec un exemple de payload. Le but : repérer si le host publie aussi l'ID de pièce Anki (`roadPieceId`), qui permettrait un mapping exact.
+
+Un clic sur un segment du SVG le définit comme segment de départ et ouvre la popup de correction.
+
+## 8. Course automatique
+
+Le profil de vitesse est **calculé une fois** à partir de la map et de quatre réglages (vitesses de 0 à 1000) :
+
+- **droits** : `straightMaxSpeed` ;
+- **bout(s) avant virage** (`lookaheadSegments` = 0–3 bouts droits) : `preturnSpeed` ;
+- **virages** (bouts consécutifs tournant dans le même sens) : `turnSpeed`, fixe, sans accélération dans le virage.
+
+À chaque `wheelDistance`, la voiture passe au bout suivant (tolérance 1,3) et reçoit la vitesse d'entrée de ce bout. Si le trait est celui de la ligne de départ (22/22), la position est **recalée** sur ce bout (`mapPosition.resynced`), ce qui corrige un trait perdu ou un mauvais segment de départ une fois par tour.
+
+Commandes envoyées :
+
+- décélération : accélération 2000 et feux `tailFlash` ;
+- accélération : 1600 (droit) / 1000 (virage) et strobe sans feux arrière ;
+- STOP de course : feux éteints + panic.
+
+Le champ « vitesse max » par segment (réglages avancés) n'est qu'une annotation affichée dans la popup : il **n'influence pas** le profil de course.
+
+**Priorité au cockpit** : toute commande manuelle (STOP, vitesse, voie) appelle `yield_to_manual`, qui coupe la course, le mapping et le test de latence de ce véhicule.
+
+## 9. Journal de course (`logs/debug.log`, `"source": "race"`)
+
+- `RACE START` : configuration (révision git, vitesses, profil, carte, Hold) + état de la voiture.
+- `trait` : une ligne par mesure, comparée à la map (ratio, `matched`, drapeau de trait perdu ou parasite).
+- `CMD vitesse` / `CMD feux` : consignes envoyées (les renvois identiques du Hold sont seulement comptés).
+- `CAR état` : changements d'état de la voiture.
+- `CONFLIT D'INTENTION` : un autre client commande la même voiture.
+- `RACE STOP` : raison, durée, pourcentage de traits cohérents, résumé.
+
+## 10. Pièges du lab
+
+- Il faut être sur le Wi‑Fi `hyperdrive` pour joindre 10.42.0.1. Ce réseau n'a pas d'accès Internet.
+- `wheelDistance` n'arrive qu'aux traits : il n'y a pas de position continue.
+- Deux clients qui publient des intents se marchent dessus : Hold et Assert aident, mais un STOP n'empêche pas un autre client de continuer.
+- La piste A est la principale pour le mapping et la course ; B sert au second véhicule.
+
+## 11. Glossaire
+
+| Terme | Sens |
+|---|---|
+| Intent | commande MQTT publiée par le remote |
+| State `S/` / Event `E/` | état courant / événement (ex. `wheelDistance`) |
+| Caller ID | identifiant de cette instance du remote |
+| Piste A/B | emplacements de l'UI (2 voitures pilotées au maximum) |
+| Bout / segment | portion de piste entre deux mesures `wheelDistance` |
+| `partCount` | nombre de bouts attendus (1–50) |
+| Hold | republication périodique de la vitesse |
+| Assert | republication du dernier état de contrôle voulu |

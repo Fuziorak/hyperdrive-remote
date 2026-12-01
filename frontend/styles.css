@@ -295,12 +295,14 @@ input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--teal) 50
 .map-seg.turn-straight { stroke: #8a9ab0; }
 .map-seg.turn-left { stroke: #4da3ff; }
 .map-seg.turn-right { stroke: #ffb020; }
+/* avant .is-start / .is-current pour qu'ils gardent la priorité */
+.map-seg.is-start-line { stroke: #f2f5f9; }
+.map-seg.is-locked { stroke-dasharray: 6 3; }
 .map-seg:hover { stroke-width: 11; }
 .map-seg.is-start { stroke: var(--red); stroke-width: 12; }
 .map-seg.is-current { stroke: var(--teal); stroke-width: 13; filter: url(#mapGlow); }
 .map-seg-label { fill: #c5d0de; font-size: 9px; font-family: var(--mono); pointer-events: none; opacity: 0.85; }
 .map-car { fill: var(--teal); stroke: #0b1016; stroke-width: 2; }
-.map-car-b { fill: var(--amber); }
 .map-legend {
   position: absolute; left: 0.5rem; bottom: 0.4rem; display: flex; flex-wrap: wrap;
   gap: 0.4rem; font-size: 0.68rem; color: #9aabbc; pointer-events: none;
@@ -313,6 +315,8 @@ input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--teal) 50
 .leg-left::before { background: #4da3ff; }
 .leg-right::before { background: #ffb020; }
 .leg-start::before { background: var(--red); }
+.leg-line::before { background: #f2f5f9; }
+.leg-locked::before { background: repeating-linear-gradient(90deg, #8a9ab0 0 4px, transparent 4px 6px); }
 .map-meta { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; font-size: 0.76rem; color: var(--muted); }
 .map-meta strong { color: var(--text); }
 .map-mapping-setup {
@@ -327,6 +331,7 @@ input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--teal) 50
   background: var(--panel-2); border: 1px solid var(--teal);
   font-size: 0.8rem;
 }
+.seg-turn-btns .btn.is-active { border-color: var(--teal); color: var(--teal); }
 .seg-popover p { margin: 0.35rem 0 0.5rem; color: var(--muted); white-space: pre-line; }
 .mapping-progress { font-size: 0.8rem; color: var(--muted); }
 .progress-bar { height: 4px; background: var(--bg-2); border-radius: 2px; margin-top: 0.35rem; overflow: hidden; }

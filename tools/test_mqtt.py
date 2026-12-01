@@ -1,7 +1,7 @@
 """
 Smoke test — run WHILE connected to Wi-Fi SSID `hyperdrive`:
 
-  python test_mqtt.py
+  python tools/test_mqtt.py
 
 Exit 0 = CONNACK OK (same goal as MQTT Explorer green).
 """

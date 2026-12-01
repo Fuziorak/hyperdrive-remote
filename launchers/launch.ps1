@@ -1,6 +1,7 @@
 # Clean launch: kill any previous Hyperdrive Remote server, start fresh, wait until healthy.
 $ErrorActionPreference = "SilentlyContinue"
-$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+# Ce script est dans launchers/ : le projet est le dossier parent.
+$dir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $url = "http://127.0.0.1:5050/"
 $port = 5050
 
@@ -21,7 +22,7 @@ function Find-Python {
 
 function Stop-HyperdriveServer {
   Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object {
-    $_.CommandLine -and ($_.CommandLine -like "*$dir*app.py*")
+    $_.CommandLine -and ($_.CommandLine -like "*backend\app.py*")
   } | ForEach-Object {
     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
   }
@@ -52,7 +53,7 @@ if (-not $python) {
   exit 1
 }
 
-Start-Process -FilePath $python -ArgumentList "app.py" -WorkingDirectory $dir -WindowStyle Hidden
+Start-Process -FilePath $python -ArgumentList "backend\app.py" -WorkingDirectory $dir -WindowStyle Hidden
 
 $ok = $false
 for ($i = 0; $i -lt 40; $i++) {

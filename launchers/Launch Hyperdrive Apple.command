@@ -3,7 +3,8 @@
 # Crée un environnement Python local au 1er lancement, installe les dépendances,
 # arrête une ancienne instance, démarre le serveur et ouvre le navigateur.
 
-cd "$(dirname "$0")" || exit 1
+# Ce script est dans launchers/ : on se place à la racine du projet.
+cd "$(dirname "$0")/.." || exit 1
 PORT=5050
 URL="http://127.0.0.1:${PORT}/"
 
@@ -50,7 +51,7 @@ if [ -n "$OLD_PIDS" ]; then
 fi
 
 # 4) Démarrer le serveur
-"$VPY" app.py &
+"$VPY" backend/app.py &
 SERVER_PID=$!
 trap 'kill $SERVER_PID 2>/dev/null' EXIT INT TERM
 
