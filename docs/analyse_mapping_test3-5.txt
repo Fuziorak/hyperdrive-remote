@@ -1,0 +1,620 @@
+RAPPORT D'ANALYSE MAPPING — Tests 3, 4, 5
+Hyperdrive Remote / Anki Overdrive (wheelDistance L/R uniquement)
+Généré pour avis externe — aucune donnée inventée au-delà des rebuilds algo.
+
+CONTEXTE SYSTEME
+- Mapping = 2 tours MQTT wheelDistance, alignement sur ligne 22/22, fusion, géométrie idéalisée.
+- Virage : slip <8% droit ; 8–12% zone incertaine (+ heuristique) ; >=12% virage.
+- START physique = 2 événements (~33 cm + ~22/22), conservés distincts en course.
+- Intersection auto : géométrie OUVERTE, croisement + ~90°, centres <=15 cm ;
+  ignorée si gap ouvert >80 cm (anti-artefact).
+- Géométrie affichée : close_loop redistribue l'écart (cosmétique) ;
+  l'erreur réelle est openLoop.gapCm / headingErrorDeg.
+- Ne dépend PAS de roadPieceId.
+
+LIMITES CONNUES
+- Un événement manquant SUR LES DEUX tours ne peut pas être reconstruit par alignement.
+- Les virages sont dessinés en arcs 90° fixes (idéalisation).
+- Pas de reconstruction automatique de pièces manquantes.
+
+==============================================================================
+COURSE : Test 3
+==============================================================================
+Fichier           : courses/Test 3.json
+segmentCount      : 17
+partCount         : 17
+turnSummary sauvé : {'rights': 4, 'lefts': 3, 'intersections': 0, 'netQuarters': 1, 'closed': False}
+startLineIndex    : 0
+comparisons       : {'segmentCount': 17, 'lap2Count': 17, 'matchedCount': 12, 'meanConfidence': 0.952, 'matchRatio': 1.1, 'alignment': {'aligned': True, 'method': 'start_line', 'lap1Start': 16, 'lap2Start': 14, 'shift1': 16, 'shift2': 14, 'trimmed': None}}
+lap1 brut présent : True
+lap2 brut présent : True
+
+--- Séquence fusionnée (mesures L/R) ---
+  #      L      R    len   turn_saved match  conf flags
+  0   22.0   22.0   22.0     straight  True  1.00 STARTLINE piece=start
+  1   55.0   55.0   55.0     straight  True  1.00 
+  2   52.0   44.5   48.2        right  True  1.00 
+  3   54.0   51.5   52.8     straight False  0.85 MISMATCH
+  4   51.5   44.0   47.8        right  True  1.00 
+  5   54.0   51.0   52.5     straight False  0.87 MISMATCH
+  6   51.0   49.0   50.0     straight False  0.82 MISMATCH
+  7   55.5   55.0   55.2     straight  True  1.00 
+  8   51.0   49.5   50.2     straight False  0.85 MISMATCH
+  9   53.5   50.0   51.8     straight False  0.79 MISMATCH
+ 10   52.5   44.0   48.2        right  True  1.00 
+ 11   55.5   55.0   55.2     straight  True  1.00 
+ 12   35.0   42.0   38.5         left  True  1.00 
+ 13   51.0   45.0   48.0        right  True  1.00 
+ 14   37.0   43.0   40.0         left  True  1.00 
+ 15   31.0   40.5   35.8         left  True  1.00 
+ 16   31.5   33.0   32.2     straight  True  1.00 piece=start
+
+--- Détail tour1 / tour2 + reclassification actuelle ---
+#00 fusion L/R=22.0/22.0  lap1=22.0/22.0 (straight)  lap2=22.0/22.0 (straight)
+     reclass: straight slip=0.000 unc=False avg=22.0 |d|=0.0
+#01 fusion L/R=55.0/55.0  lap1=55.0/55.0 (straight)  lap2=55.0/55.0 (straight)
+     reclass: straight slip=0.000 unc=False avg=55.0 |d|=0.0
+#02 fusion L/R=52.0/44.5  lap1=52.0/45.0 (right)  lap2=52.0/44.0 (right)
+     reclass: right slip=0.155 unc=False avg=48.2 |d|=7.5
+#03 fusion L/R=54.0/51.5  lap1=53.0/47.0 (right)  lap2=55.0/56.0 (straight)
+     reclass: straight slip=0.047 unc=False avg=52.8 |d|=2.5
+#04 fusion L/R=51.5/44.0  lap1=51.0/44.0 (right)  lap2=52.0/44.0 (right)
+     reclass: right slip=0.157 unc=False avg=47.8 |d|=7.5
+#05 fusion L/R=54.0/51.0  lap1=55.0/55.0 (straight)  lap2=53.0/47.0 (right)
+     reclass: straight slip=0.057 unc=False avg=52.5 |d|=3.0
+#06 fusion L/R=51.0/49.0  lap1=51.0/54.0 (straight)  lap2=51.0/44.0 (right)
+     reclass: straight slip=0.040 unc=False avg=50.0 |d|=2.0
+#07 fusion L/R=55.5/55.0  lap1=55.0/55.0 (straight)  lap2=56.0/55.0 (straight)
+     reclass: straight slip=0.009 unc=False avg=55.2 |d|=0.5
+#08 fusion L/R=51.0/49.5  lap1=52.0/45.0 (right)  lap2=50.0/54.0 (straight)
+     reclass: straight slip=0.030 unc=False avg=50.2 |d|=1.5
+#09 fusion L/R=53.5/50.0  lap1=52.0/44.0 (right)  lap2=55.0/56.0 (straight)
+     reclass: straight slip=0.068 unc=False avg=51.8 |d|=3.5
+#10 fusion L/R=52.5/44.0  lap1=53.0/44.0 (right)  lap2=52.0/44.0 (right)
+     reclass: right slip=0.176 unc=False avg=48.2 |d|=8.5
+#11 fusion L/R=55.5/55.0  lap1=55.0/55.0 (straight)  lap2=56.0/55.0 (straight)
+     reclass: straight slip=0.009 unc=False avg=55.2 |d|=0.5
+#12 fusion L/R=35.0/42.0  lap1=35.0/42.0 (left)  lap2=35.0/42.0 (left)
+     reclass: left  slip=0.182 unc=False avg=38.5 |d|=7.0
+#13 fusion L/R=51.0/45.0  lap1=51.0/45.0 (right)  lap2=51.0/45.0 (right)
+     reclass: right slip=0.125 unc=False avg=48.0 |d|=6.0
+#14 fusion L/R=37.0/43.0  lap1=37.0/43.0 (left)  lap2=37.0/43.0 (left)
+     reclass: left  slip=0.150 unc=False avg=40.0 |d|=6.0
+#15 fusion L/R=31.0/40.5  lap1=31.0/41.0 (left)  lap2=31.0/40.0 (left)
+     reclass: left  slip=0.266 unc=False avg=35.8 |d|=9.5
+#16 fusion L/R=31.5/33.0  lap1=32.0/33.0 (straight)  lap2=31.0/33.0 (straight)
+     reclass: straight slip=0.046 unc=False avg=32.2 |d|=1.5
+
+--- Histogramme longueurs moyennes (fusion) ---
+#00 #######.................................   22.0 cm  [straight] << ligne START ~22
+#01 ##################......................   55.0 cm  [straight]
+#02 ################........................   48.2 cm  [right]
+#03 ##################......................   52.8 cm  [straight]
+#04 ################........................   47.8 cm  [right]
+#05 ##################......................   52.5 cm  [straight]
+#06 #################.......................   50.0 cm  [straight]
+#07 ##################......................   55.2 cm  [straight]
+#08 #################.......................   50.2 cm  [straight]
+#09 #################.......................   51.8 cm  [straight]
+#10 ################........................   48.2 cm  [right]
+#11 ##################......................   55.2 cm  [straight]
+#12 #############...........................   38.5 cm  [left]
+#13 ################........................   48.0 cm  [right]
+#14 #############...........................   40.0 cm  [left]
+#15 ############............................   35.8 cm  [left]
+#16 ###########.............................   32.2 cm  [straight] << moitié START ~33
+
+--- Slip |L-R|/avg (seuils 8% / 12%) ---
+         0%        8%       12%                      
+#00 *......|....|...........................   0.0% -> straight
+#01 *......|....|...........................   0.0% -> straight
+#02 .......|....|...*.......................  15.5% -> right
+#03 .....*.|....|...........................   4.7% -> straight
+#04 .......|....|...*.......................  15.7% -> right
+#05 ......*|....|...........................   5.7% -> straight
+#06 ....*..|....|...........................   4.0% -> straight
+#07 .*.....|....|...........................   0.9% -> straight
+#08 ...*...|....|...........................   3.0% -> straight
+#09 .......*....|...........................   6.8% -> straight
+#10 .......|....|.....*.....................  17.6% -> right
+#11 .*.....|....|...........................   0.9% -> straight
+#12 .......|....|.....*.....................  18.2% -> left
+#13 .......|....*...........................  12.5% -> right
+#14 .......|....|..*........................  15.0% -> left
+#15 .......|....|..............*............  26.6% -> left
+#16 .....*.|....|...........................   4.7% -> straight
+
+--- Après rebuild algo actuel ---
+turnSummary  : {'rights': 4, 'lefts': 3, 'intersections': 0, 'netQuarters': 1, 'closed': False}
+openLoop     : {'gapCm': 322.85, 'headingErrorDeg': 90.0, 'endXY': {'x': 1.73, 'y': 322.85}, 'startXY': {'x': 0.0, 'y': 0.0}}
+startPiece   : {'found': True, 'lineIndex': 0, 'halfIndex': 16, 'group': 'start-0'}
+intersections: {'count': 0, 'pairs': [], 'segmentIds': [], 'skippedReason': 'openGap', 'openGapCm': 322.85}
+lengthFlags  : {'short': [], 'long': []}
+validation.ok: False
+  WARN: Segments non appariés entre les 2 tours : [3, 5, 6, 8, 9]
+  WARN: Boucle virages non standard : 4 D / 3 G (net 1 quarts, attendu ±4 ou 0)
+  WARN: Fermeture (avant déformation) : écart fin→début 322.9 cm (seuil 25.0)
+  WARN: Fermeture (avant déformation) : écart d'orientation 90.0° (seuil 25.0)
+
+--- Tracé OUVERT (avant close_loop) ASCII — S=start E=end ---
+*******************E                                    
+*                                                       
+ *************                                          
+              *****                                     
+                  ***                                   
+                     ********************************   
+                                                     ***
+                                                       *
+                                                       *
+                                                       *
+                                                       *
+                                                       *
+                                                       *
+                                                       *
+                                                       *
+                   S                                   *
+                   *                                   *
+                   *                                   *
+                   *                                   *
+                   *                                  **
+                   *********                  ********* 
+                            ******************          
+Écart fermeture ouverte : 322.9 cm
+
+--- Tracé FERMÉ (après close_loop, affichage UI) ASCII ---
+**************                                          
+*         *********E                       ************ 
+ *********      ****               ********           * 
+                  **       ********                   * 
+                   ********                           * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   **                                 * 
+                    **                                * 
+                      **                              * 
+                        ***                           * 
+                           ******                     * 
+                                 ********             **
+                                         ********* **** 
+                                                  *     
+
+--- Tracé CANONIQUE (affichage optionnel) ASCII ---
+***************                                         
+**        *********E                     ************** 
+ *********      ****             ********             * 
+                  ***    ********                     * 
+                   ******                             * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                    **                                * 
+                     **                               * 
+                       ****                           * 
+                           *******                    * 
+                                  ******              **
+                                        ********** **** 
+                                                  *     
+
+--- Diagnostic topologie ---
+Droits=10 G=3 D=4 X=0 netQuarters=1 closed=False
+Boucle non standard : pour un circuit simple on attend net=±4 ; pour un 8 on attend net=0. Ici la classification / événements manquants empêchent la fermeture.
+(écart à ±4 : environ 3 quart(s) manquant(s) ou mal signés)
+
+--- Hypothèse nombre d'événements ---
+Événements enregistrés : 17
+Longueur totale fusion  : 783.5 cm
+Si droits~56 + virages~44 + START~55 : ordre de grandeur pièces ≈ 15.7 (indicatif, pas une vérité terrain)
+Aucune longueur aberrante flaggée : si un événement manque, il peut être 'avalé' dans un voisin resté sous le seuil 70 cm, ou manquer de façon cohérente sur les DEUX tours (alignement OK mais map incomplète).
+
+==============================================================================
+COURSE : Test 4
+==============================================================================
+Fichier           : courses/Test 4.json
+segmentCount      : 16
+partCount         : 16
+turnSummary sauvé : {'rights': 4, 'lefts': 3, 'intersections': 0, 'netQuarters': 1, 'closed': False}
+startLineIndex    : 0
+comparisons       : {'segmentCount': 16, 'lap2Count': 16, 'matchedCount': 16, 'meanConfidence': 1.0, 'matchRatio': 1.1, 'alignment': {'aligned': True, 'method': 'start_line', 'lap1Start': 15, 'lap2Start': 15, 'shift1': 15, 'shift2': 15, 'trimmed': None}}
+lap1 brut présent : True
+lap2 brut présent : True
+
+--- Séquence fusionnée (mesures L/R) ---
+  #      L      R    len   turn_saved match  conf flags
+  0   22.0   22.0   22.0     straight  True  1.00 STARTLINE piece=start
+  1   55.0   56.0   55.5     straight  True  1.00 
+  2   57.5   50.0   53.8        right  True  1.00 
+  3   59.0   53.0   56.0     straight  True  1.00 UNCERTAIN
+  4   56.5   49.0   52.8        right  True  1.00 
+  5   55.0   55.0   55.0     straight  True  1.00 
+  6   51.5   54.0   52.8     straight  True  1.00 
+  7   55.0   55.5   55.2     straight  True  1.00 
+  8   57.0   50.0   53.5        right  True  1.00 
+  9   58.0   50.0   54.0        right  True  1.00 
+ 10   55.5   55.0   55.2     straight  True  1.00 
+ 11   29.0   36.5   32.8         left  True  1.00 
+ 12   57.0   51.0   54.0     straight  True  1.00 UNCERTAIN
+ 13   31.0   37.0   34.0         left  True  1.00 
+ 14   26.0   35.0   30.5         left  True  1.00 
+ 15   31.0   33.0   32.0     straight  True  1.00 piece=start
+
+--- Détail tour1 / tour2 + reclassification actuelle ---
+#00 fusion L/R=22.0/22.0  lap1=22.0/22.0 (straight)  lap2=22.0/22.0 (straight)
+     reclass: straight slip=0.000 unc=False avg=22.0 |d|=0.0
+#01 fusion L/R=55.0/56.0  lap1=55.0/56.0 (straight)  lap2=55.0/56.0 (straight)
+     reclass: straight slip=0.018 unc=False avg=55.5 |d|=1.0
+#02 fusion L/R=57.5/50.0  lap1=58.0/50.0 (right)  lap2=57.0/50.0 (right)
+     reclass: right slip=0.140 unc=False avg=53.8 |d|=7.5
+#03 fusion L/R=59.0/53.0  lap1=59.0/53.0 (straight)  lap2=59.0/53.0 (straight)
+     reclass: straight slip=0.107 unc=True avg=56.0 |d|=6.0
+#04 fusion L/R=56.5/49.0  lap1=56.0/49.0 (right)  lap2=57.0/49.0 (right)
+     reclass: right slip=0.142 unc=False avg=52.8 |d|=7.5
+#05 fusion L/R=55.0/55.0  lap1=55.0/55.0 (straight)  lap2=55.0/55.0 (straight)
+     reclass: straight slip=0.000 unc=False avg=55.0 |d|=0.0
+#06 fusion L/R=51.5/54.0  lap1=52.0/54.0 (straight)  lap2=51.0/54.0 (straight)
+     reclass: straight slip=0.047 unc=False avg=52.8 |d|=2.5
+#07 fusion L/R=55.0/55.5  lap1=55.0/56.0 (straight)  lap2=55.0/55.0 (straight)
+     reclass: straight slip=0.009 unc=False avg=55.2 |d|=0.5
+#08 fusion L/R=57.0/50.0  lap1=57.0/50.0 (right)  lap2=57.0/50.0 (right)
+     reclass: right slip=0.131 unc=False avg=53.5 |d|=7.0
+#09 fusion L/R=58.0/50.0  lap1=58.0/50.0 (right)  lap2=58.0/50.0 (right)
+     reclass: right slip=0.148 unc=False avg=54.0 |d|=8.0
+#10 fusion L/R=55.5/55.0  lap1=55.0/55.0 (straight)  lap2=56.0/55.0 (straight)
+     reclass: straight slip=0.009 unc=False avg=55.2 |d|=0.5
+#11 fusion L/R=29.0/36.5  lap1=29.0/36.0 (left)  lap2=29.0/37.0 (left)
+     reclass: left  slip=0.229 unc=False avg=32.8 |d|=7.5
+#12 fusion L/R=57.0/51.0  lap1=57.0/51.0 (straight)  lap2=57.0/51.0 (straight)
+     reclass: straight slip=0.111 unc=True avg=54.0 |d|=6.0
+#13 fusion L/R=31.0/37.0  lap1=31.0/37.0 (left)  lap2=31.0/37.0 (left)
+     reclass: left  slip=0.176 unc=False avg=34.0 |d|=6.0
+#14 fusion L/R=26.0/35.0  lap1=26.0/35.0 (left)  lap2=26.0/35.0 (left)
+     reclass: left  slip=0.295 unc=False avg=30.5 |d|=9.0
+#15 fusion L/R=31.0/33.0  lap1=31.0/33.0 (straight)  lap2=31.0/33.0 (straight)
+     reclass: straight slip=0.062 unc=False avg=32.0 |d|=2.0
+
+--- Histogramme longueurs moyennes (fusion) ---
+#00 #######.................................   22.0 cm  [straight] << ligne START ~22
+#01 ##################......................   55.5 cm  [straight]
+#02 ##################......................   53.8 cm  [right]
+#03 ###################.....................   56.0 cm  [straight]
+#04 ##################......................   52.8 cm  [right]
+#05 ##################......................   55.0 cm  [straight]
+#06 ##################......................   52.8 cm  [straight]
+#07 ##################......................   55.2 cm  [straight]
+#08 ##################......................   53.5 cm  [right]
+#09 ##################......................   54.0 cm  [right]
+#10 ##################......................   55.2 cm  [straight]
+#11 ###########.............................   32.8 cm  [left]
+#12 ##################......................   54.0 cm  [straight]
+#13 ###########.............................   34.0 cm  [left]
+#14 ##########..............................   30.5 cm  [left]
+#15 ###########.............................   32.0 cm  [straight] << moitié START ~33
+
+--- Slip |L-R|/avg (seuils 8% / 12%) ---
+         0%        8%       12%                      
+#00 *......|....|...........................   0.0% -> straight
+#01 ..*....|....|...........................   1.8% -> straight
+#02 .......|....|.*.........................  14.0% -> right
+#03 .......|...*|...........................  10.7% -> straight?
+#04 .......|....|.*.........................  14.2% -> right
+#05 *......|....|...........................   0.0% -> straight
+#06 .....*.|....|...........................   4.7% -> straight
+#07 .*.....|....|...........................   0.9% -> straight
+#08 .......|....|*..........................  13.1% -> right
+#09 .......|....|..*........................  14.8% -> right
+#10 .*.....|....|...........................   0.9% -> straight
+#11 .......|....|..........*................  22.9% -> left
+#12 .......|...*|...........................  11.1% -> straight?
+#13 .......|....|.....*.....................  17.6% -> left
+#14 .......|....|.................*.........  29.5% -> left
+#15 ......*|....|...........................   6.2% -> straight
+
+--- Après rebuild algo actuel ---
+turnSummary  : {'rights': 4, 'lefts': 3, 'intersections': 0, 'netQuarters': 1, 'closed': False}
+openLoop     : {'gapCm': 58.58, 'headingErrorDeg': 90.0, 'endXY': {'x': 5.98, 'y': 58.27}, 'startXY': {'x': 0.0, 'y': 0.0}}
+startPiece   : {'found': True, 'lineIndex': 0, 'halfIndex': 15, 'group': 'start-0'}
+intersections: {'count': 0, 'pairs': [], 'segmentIds': []}
+lengthFlags  : {'short': [], 'long': []}
+validation.ok: False
+  WARN: Segments incertains (classification) : [3, 12]
+  WARN: Boucle virages non standard : 4 D / 3 G (net 1 quarts, attendu ±4 ou 0)
+  WARN: Fermeture (avant déformation) : écart fin→début 58.6 cm (seuil 25.0)
+  WARN: Fermeture (avant déformation) : écart d'orientation 90.0° (seuil 25.0)
+
+--- Tracé OUVERT (avant close_loop) ASCII — S=start E=end ---
+                                       **************   
+                                    ***              ** 
+                                    *                 **
+                                    *                  *
+                                    *                  *
+   ****************E                *                  *
+***                                 *                  *
+*                                   *                  *
+*                                   *                  *
+***                              ***                   *
+   **************S***************                      *
+                 *                                     *
+                 *                                     *
+                 *                                     *
+                 *                                     *
+                 *                                     *
+                 *                                     *
+                 *                                     *
+                 *                                    **
+                  **                                 ** 
+                    *******                   *******   
+                           *******************          
+Écart fermeture ouverte : 58.6 cm
+
+--- Tracé FERMÉ (après close_loop, affichage UI) ASCII ---
+                                       **************   
+                                     **              ** 
+                                    *                 * 
+                                    *                 * 
+                                    *                 * 
+                                    *                 * 
+                                    *                 * 
+                                    *                 * 
+  *****************E                *                 * 
+**                 *               **                 * 
+*                  *               *                  * 
+*                  *             **                   * 
+ ***               *   **********                     * 
+    *******************                               * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   **                                 **
+                    ***                              ** 
+                       ************************ ******  
+                                               *        
+
+--- Tracé CANONIQUE (affichage optionnel) ASCII ---
+                                        *************   
+                                     ***             ** 
+                                    **                * 
+                                    *                 * 
+                                    *                 * 
+                                    *                 * 
+                                    *                 * 
+                                    *                 * 
+  *****************E                *                 * 
+**                 *                *                 * 
+*                  *               **                 * 
+*                  *             ***                  * 
+ ***               **************                     * 
+    ****************                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   *                                  * 
+                   **                                 **
+                     **                              ** 
+                       ************************ ******  
+                                               *        
+
+--- Diagnostic topologie ---
+Droits=9 G=3 D=4 X=0 netQuarters=1 closed=False
+Boucle non standard : pour un circuit simple on attend net=±4 ; pour un 8 on attend net=0. Ici la classification / événements manquants empêchent la fermeture.
+(écart à ±4 : environ 3 quart(s) manquant(s) ou mal signés)
+
+--- Hypothèse nombre d'événements ---
+Événements enregistrés : 16
+Longueur totale fusion  : 749.0 cm
+Si droits~56 + virages~44 + START~55 : ordre de grandeur pièces ≈ 15.0 (indicatif, pas une vérité terrain)
+Aucune longueur aberrante flaggée : si un événement manque, il peut être 'avalé' dans un voisin resté sous le seuil 70 cm, ou manquer de façon cohérente sur les DEUX tours (alignement OK mais map incomplète).
+
+==============================================================================
+COURSE : Test 5
+==============================================================================
+Fichier           : courses/Test 5.json
+segmentCount      : 15
+partCount         : 15
+turnSummary sauvé : {'rights': 5, 'lefts': 3, 'intersections': 0, 'netQuarters': 2, 'closed': False}
+startLineIndex    : 0
+comparisons       : {'segmentCount': 15, 'lap2Count': 15, 'matchedCount': 15, 'meanConfidence': 1.0, 'matchRatio': 1.1, 'alignment': {'aligned': True, 'method': 'start_line', 'lap1Start': 14, 'lap2Start': 14, 'shift1': 14, 'shift2': 14, 'trimmed': None}}
+lap1 brut présent : True
+lap2 brut présent : True
+
+--- Séquence fusionnée (mesures L/R) ---
+  #      L      R    len   turn_saved match  conf flags
+  0   22.0   22.0   22.0     straight  True  1.00 STARTLINE piece=start
+  1   55.0   56.0   55.5     straight  True  1.00 
+  2   54.0   46.0   50.0        right  True  1.00 
+  3   54.5   48.0   51.2        right  True  1.00 
+  4   52.5   45.0   48.8        right  True  1.00 
+  5   55.5   55.0   55.2     straight  True  1.00 
+  6   50.0   54.0   52.0     straight  True  1.00 
+  7   55.0   55.5   55.2     straight  True  1.00 
+  8   54.0   46.0   50.0        right  True  1.00 
+  9   55.0   55.0   55.0     straight  True  1.00 
+ 10   33.0   40.0   36.5         left  True  1.00 
+ 11   53.0   47.0   50.0        right  True  1.00 
+ 12   35.0   42.0   38.5         left  True  1.00 
+ 13   29.5   39.0   34.2         left  True  1.00 
+ 14   31.0   33.0   32.0     straight  True  1.00 piece=start
+
+--- Détail tour1 / tour2 + reclassification actuelle ---
+#00 fusion L/R=22.0/22.0  lap1=22.0/22.0 (straight)  lap2=22.0/22.0 (straight)
+     reclass: straight slip=0.000 unc=False avg=22.0 |d|=0.0
+#01 fusion L/R=55.0/56.0  lap1=55.0/56.0 (straight)  lap2=55.0/56.0 (straight)
+     reclass: straight slip=0.018 unc=False avg=55.5 |d|=1.0
+#02 fusion L/R=54.0/46.0  lap1=54.0/46.0 (right)  lap2=54.0/46.0 (right)
+     reclass: right slip=0.160 unc=False avg=50.0 |d|=8.0
+#03 fusion L/R=54.5/48.0  lap1=55.0/48.0 (right)  lap2=54.0/48.0 (right)
+     reclass: right slip=0.127 unc=False avg=51.2 |d|=6.5
+#04 fusion L/R=52.5/45.0  lap1=52.0/45.0 (right)  lap2=53.0/45.0 (right)
+     reclass: right slip=0.154 unc=False avg=48.8 |d|=7.5
+#05 fusion L/R=55.5/55.0  lap1=56.0/55.0 (straight)  lap2=55.0/55.0 (straight)
+     reclass: straight slip=0.009 unc=False avg=55.2 |d|=0.5
+#06 fusion L/R=50.0/54.0  lap1=50.0/54.0 (straight)  lap2=50.0/54.0 (straight)
+     reclass: straight slip=0.077 unc=False avg=52.0 |d|=4.0
+#07 fusion L/R=55.0/55.5  lap1=55.0/55.0 (straight)  lap2=55.0/56.0 (straight)
+     reclass: straight slip=0.009 unc=False avg=55.2 |d|=0.5
+#08 fusion L/R=54.0/46.0  lap1=54.0/46.0 (right)  lap2=54.0/46.0 (right)
+     reclass: right slip=0.160 unc=False avg=50.0 |d|=8.0
+#09 fusion L/R=55.0/55.0  lap1=55.0/55.0 (straight)  lap2=55.0/55.0 (straight)
+     reclass: straight slip=0.000 unc=False avg=55.0 |d|=0.0
+#10 fusion L/R=33.0/40.0  lap1=33.0/40.0 (left)  lap2=33.0/40.0 (left)
+     reclass: left  slip=0.192 unc=False avg=36.5 |d|=7.0
+#11 fusion L/R=53.0/47.0  lap1=53.0/47.0 (right)  lap2=53.0/47.0 (right)
+     reclass: right slip=0.120 unc=False avg=50.0 |d|=6.0
+#12 fusion L/R=35.0/42.0  lap1=35.0/42.0 (left)  lap2=35.0/42.0 (left)
+     reclass: left  slip=0.182 unc=False avg=38.5 |d|=7.0
+#13 fusion L/R=29.5/39.0  lap1=29.0/39.0 (left)  lap2=30.0/39.0 (left)
+     reclass: left  slip=0.277 unc=False avg=34.2 |d|=9.5
+#14 fusion L/R=31.0/33.0  lap1=31.0/33.0 (straight)  lap2=31.0/33.0 (straight)
+     reclass: straight slip=0.062 unc=False avg=32.0 |d|=2.0
+
+--- Histogramme longueurs moyennes (fusion) ---
+#00 #######.................................   22.0 cm  [straight] << ligne START ~22
+#01 ##################......................   55.5 cm  [straight]
+#02 #################.......................   50.0 cm  [right]
+#03 #################.......................   51.2 cm  [right]
+#04 ################........................   48.8 cm  [right]
+#05 ##################......................   55.2 cm  [straight]
+#06 #################.......................   52.0 cm  [straight]
+#07 ##################......................   55.2 cm  [straight]
+#08 #################.......................   50.0 cm  [right]
+#09 ##################......................   55.0 cm  [straight]
+#10 ############............................   36.5 cm  [left]
+#11 #################.......................   50.0 cm  [right]
+#12 #############...........................   38.5 cm  [left]
+#13 ###########.............................   34.2 cm  [left]
+#14 ###########.............................   32.0 cm  [straight] << moitié START ~33
+
+--- Slip |L-R|/avg (seuils 8% / 12%) ---
+         0%        8%       12%                      
+#00 *......|....|...........................   0.0% -> straight
+#01 ..*....|....|...........................   1.8% -> straight
+#02 .......|....|...*.......................  16.0% -> right
+#03 .......|....|*..........................  12.7% -> right
+#04 .......|....|..*........................  15.4% -> right
+#05 .*.....|....|...........................   0.9% -> straight
+#06 .......|*...|...........................   7.7% -> straight
+#07 .*.....|....|...........................   0.9% -> straight
+#08 .......|....|...*.......................  16.0% -> right
+#09 *......|....|...........................   0.0% -> straight
+#10 .......|....|......*....................  19.2% -> left
+#11 .......|....*...........................  12.0% -> right
+#12 .......|....|.....*.....................  18.2% -> left
+#13 .......|....|...............*...........  27.7% -> left
+#14 ......*|....|...........................   6.2% -> straight
+
+--- Après rebuild algo actuel ---
+turnSummary  : {'rights': 5, 'lefts': 3, 'intersections': 0, 'netQuarters': 2, 'closed': False}
+openLoop     : {'gapCm': 316.07, 'headingErrorDeg': 180.0, 'endXY': {'x': -274.58, 'y': -156.54}, 'startXY': {'x': 0.0, 'y': 0.0}}
+startPiece   : {'found': True, 'lineIndex': 0, 'halfIndex': 14, 'group': 'start-0'}
+intersections: {'count': 0, 'pairs': [], 'segmentIds': [], 'skippedReason': 'openGap', 'openGapCm': 316.07}
+lengthFlags  : {'short': [], 'long': []}
+validation.ok: False
+  WARN: Boucle virages non standard : 5 D / 3 G (net 2 quarts, attendu ±4 ou 0)
+  WARN: Fermeture (avant déformation) : écart fin→début 316.1 cm (seuil 25.0)
+  WARN: Fermeture (avant déformation) : écart d'orientation 180.0° (seuil 25.0)
+
+--- Tracé OUVERT (avant close_loop) ASCII — S=start E=end ---
+                                             S          
+                                             *          
+                                             *          
+                                             *          
+                      ******************************    
+                   ***                       *      *** 
+                  **                         *        * 
+                  *                          *        **
+                  *                          **       * 
+                  *                           ***   *** 
+                  *                             *****   
+                  *                                     
+                  *                                     
+                  *                                     
+                 **                                     
+E          ******                                       
+*        ***                                            
+*        *                                              
+*        *                                              
+*       *                                               
+ *******                                                
+    *                                                   
+Écart fermeture ouverte : 316.1 cm
+
+--- Tracé FERMÉ (après close_loop, affichage UI) ASCII ---
+      ***********                                       
+      *          ******                                 
+      *                ******                           
+       *                     *****                      
+        *                         ******                
+         *                              *******         
+     E    *                                    *****    
+     ***   *                                        **  
+    *  *    *                                         * 
+    *   **   *                                        * 
+  **     **   *                                       * 
+  *       *    *                                       *
+ *         **   *                                     * 
+ *          ** **                                    *  
+*      *********                                     *  
+*      *      **                                    *   
+*      *       *                                 ***    
+*      **       **                              *       
+*       **       **                         ****        
+ **     **         *****                ****            
+  *******               ******* ********                
+                               *                        
+
+--- Tracé CANONIQUE (affichage optionnel) ASCII ---
+      **********                                        
+     **         *****                                   
+      *              ******                             
+      **                   *******                      
+        *                         *****                 
+        **                             ******           
+     E   **                                  ******     
+     ***   *                                       **   
+    *  *    *                                        *  
+    *   *   **                                        * 
+   *     **   *                                       * 
+  *       **   *                                       *
+ *         *    *                                     * 
+*           ** **                                     * 
+*      *********                                     *  
+*      *       *                                    *   
+*      *        *                                  *    
+*      **       **                              ***     
+**      **        **                          **        
+ **      *          ****                ******          
+  *******               ******* ********                
+                               *                        
+
+--- Diagnostic topologie ---
+Droits=7 G=3 D=5 X=0 netQuarters=2 closed=False
+Boucle non standard : pour un circuit simple on attend net=±4 ; pour un 8 on attend net=0. Ici la classification / événements manquants empêchent la fermeture.
+(écart à ±4 : environ 2 quart(s) manquant(s) ou mal signés)
+
+--- Hypothèse nombre d'événements ---
+Événements enregistrés : 15
+Longueur totale fusion  : 686.2 cm
+Si droits~56 + virages~44 + START~55 : ordre de grandeur pièces ≈ 13.7 (indicatif, pas une vérité terrain)
+Aucune longueur aberrante flaggée : si un événement manque, il peut être 'avalé' dans un voisin resté sous le seuil 70 cm, ou manquer de façon cohérente sur les DEUX tours (alignement OK mais map incomplète).
+
+==============================================================================
+SYNTHESE TRANSVERSALE
+==============================================================================
+Comparer pour chaque test : (1) turnSummary.closed / netQuarters, (2) openLoop.gapCm avant déformation, (3) présence START half+line, (4) segments UNCERTAIN / LONG / SHORT, (5) intersections skippedReason.
+Si gap ouvert élevé + netQuarters hors {-4,0,4} : le problème principal est classification et/ou événements manquants, PAS le lissage close_loop.
+Si les deux tours ont le même N < N_attendu : l'algo de fusion est fidèle aux mesures mais la carte physique est sous-échantillonnée (trait IR manqué aux deux passages).
+
+FIN DU RAPPORT

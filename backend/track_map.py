@@ -2,18 +2,18 @@
 Mapping de la piste officielle Anki Overdrive à partir des traits `wheelDistance`.
 
 Le véhicule publie un trait à chaque jonction de pièce : { left, right } = distance (cm)
-parcourue par chaque roue depuis le trait précédent. Un trait = une pièce.
+parcourue par chaque roue depuis le trait précédent. Un trait = une pièce, sauf START
+(= 2 traits ~33 cm + 22/22, toujours 2 événements en course).
 
-- Pièce droite : L ≈ R ≈ 55 cm. Virage : écart L/R net (R < L → virage à droite).
-- Ligne de départ : la pièce départ/arrivée produit 2 traits (~32 cm puis ~22/22) ;
-  le court trait 22/22 est unique sur la piste et sert de repère (fin de tour, recalage).
-- L'odométrie L−R est trop bruitée pour mesurer l'angle exact : chaque virage est
-  dessiné comme une pièce officielle de 90°. Une boucle fermée fait 4 quarts de tour
-  nets (0 pour un circuit en 8). Un bout mal classé se corrige à la main (popup segment).
-
-Mapping = 2 tours complets enregistrés :
-  Tour 1 → bouts 0..N-1 (N = nombre de bouts saisi, ou 0 = auto via la ligne de départ)
-  Tour 2 → mêmes bouts, comparés au tour 1, puis fusion (moyenne) pour finaliser.
+- Classification : slip < 8 % droit ; > 12 % virage ; zone 8–12 % tranchée par longueur/|L−R|.
+- Virages dessinés en arcs 90° fixes. Intersections détectées sur la géométrie *ouverte*
+  (croisement + ≈90° + centres ≤ tolérance). Longueurs aberrantes signalées (hors START).
+- Mapping adaptatif multi-tours (stop dès 1 tour si fermeture sur bout départ, max 4) : alignement
+  (insert/delete/mismatch), consensus progressif, meilleure carte conservée.
+- Fusion : plus de zip par index ; événements vus sur un seul tour conservés (pas inventés).
+- Localisation course : hypothèses (trackId + L/R + historique + START), pas seulement +1 index.
+- Renfort MQTT `E/track.trackID` + wheelDistance L/R.
+- Affichage ouvert par défaut ; canonique / fermeture cosmétique optionnels.
 """
 
 from __future__ import annotations
@@ -25,29 +25,89 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from progressive_map import build_consensus_from_laps, localize_on_map, merge_aligned_pair
+
 Listener = Callable[[dict[str, Any]], None]
 
-# Écart relatif |L−R| / moyenne au-delà duquel un trait est un virage.
-# (Droits mesurés ≤ 0,11 ; virages officiels 0,13–0,73 sur les essais du lab.)
-_TURN_SLIP = 0.12
+# Classification L/R (seuils configurables).
+# < straight → droit probable ; entre les deux → zone incertaine ; ≥ turn → virage probable.
+_TURN_SLIP_STRAIGHT = 0.08
+_TURN_SLIP_TURN = 0.12
+# Alias historique (seuil « virage net »).
+_TURN_SLIP = _TURN_SLIP_TURN
+# |L−R| absolu : indice fort de virage même si slip < 12 % (configurable).
+_TURN_ABS_DIFF_STRONG = 6.0
+# Zone incertaine : heuristique longueur + |L−R| absolu (ex. 46/51 → gauche).
+_UNCERTAIN_MIN_ABS_DIFF = 4.0
+_UNCERTAIN_MAX_AVG_LEN = 52.0
 # Rayon (cm) d'un virage officiel au centre de la voie : arc de 90° ≈ 44 cm, comme mesuré.
 _CURVE_RADIUS = 28.0
 # Repère ligne de départ : trait court et droit (22/22 mesuré à chaque tour).
 _START_LINE_MAX_LEN = 25.0
 _START_LINE_MAX_DIFF = 5.0
+# Première moitié de la pièce START (~32–33 cm), juste avant le 22/22.
+_START_HALF_MIN_LEN = 28.0
+_START_HALF_MAX_LEN = 40.0
+_START_HALF_MAX_DIFF = 8.0
+# Intersections : centres proches + directions ≈ perpendiculaires (détection sur géométrie ouverte).
+_INTERSECTION_CENTER_TOL_CM = 15.0
+_INTERSECTION_MAX_ABS_DOT = 0.35  # |cos θ| ; 0.35 ≈ angle entre ~70° et 110°
+# Si la boucle ouverte est trop écartée, les croisements sont souvent des artefacts.
+_INTERSECTION_MAX_OPEN_GAP_CM = 80.0
+# Longueurs aberrantes (hors pièce START) — avertissement seul, aucune pièce inventée.
+_LEN_SHORT_CM = 18.0
+_LEN_LONG_CM = 70.0
+# Dimensions canoniques (affichage optionnel) — mesures brutes toujours conservées.
+_CANON_STRAIGHT_CM = 56.0
+_CANON_START_HALF_CM = 33.0
+_CANON_START_LINE_CM = 22.0
+# IDs de type Anki (MQTT E/track.trackID) — pas un ID d'exemplaire unique.
+_PIECE_STRAIGHT_IDS = frozenset({36, 39, 40, 48, 51})
+_PIECE_CURVE_IDS = frozenset({17, 18, 20, 23, 24, 27})
+_PIECE_START_IDS = frozenset({33, 34})  # 34 = 1ʳᵉ moitié, 33 = moitié ligne
+_PIECE_INTERSECTION_IDS = frozenset({10})
+_PIECE_KIND = {
+    **{i: "straight" for i in _PIECE_STRAIGHT_IDS},
+    **{i: "curve" for i in _PIECE_CURVE_IDS},
+    **{i: "start" for i in _PIECE_START_IDS},
+    **{i: "intersection" for i in _PIECE_INTERSECTION_IDS},
+}
+# Validation de fermeture de boucle (avant redistribution visuelle).
+_LOOP_GAP_WARN_CM = 25.0
+_LOOP_HEADING_WARN_DEG = 25.0
 # Garde-fou : nombre max de bouts par tour.
 _MAX_PARTS = 50
+# Concordance tour1/tour2 : max(|L1|,|L2|)/min <= ratio (ou |Δ| <= floor).
+# 1.1 = tolérance ~10 % relative entre les deux tours (pas une note de qualité géométrique).
 _MATCH_RATIO = 1.1
 # Course: un bout peut varier jusqu'à ~30% et rester reconnu (ex. 1.3/1).
 _RACE_MATCH_RATIO = 1.3
 # Floor so tiny distances still match without exploding the ratio.
 _MATCH_ABS_FLOOR = 3.0
+_MATCH_RATIO_MEANING = (
+    f"Concordance L/R entre tours : max/min <= {_MATCH_RATIO} "
+    f"ou |Δ| <= {_MATCH_ABS_FLOOR} cm (indépendant de la validité géométrique)"
+)
 _MIN_SEGMENTS = 3
+# Mapping adaptatif multi-tours.
+# Stop dès qu'un tour se referme sur le bout de départ (même le 1er) ;
+# tours suivants seulement si la géométrie n'est pas encore bonne. Max = plafond.
+_MAX_MAP_LAPS = 4
+_MAX_MAP_SEC = 240.0
+_MIN_LAPS_BEFORE_STOP = 1
+# Tolérances stop (utilisées si on continue après un 1er tour imparfait).
+_STOP_MAX_GAPS = 2
+_STOP_MAX_CONFLICTS = 1
+_STOP_PLATEAU_STREAK = 1
 # Course auto : vitesses absolues 0–1000 (droits / bout(s) avant virage / virages).
 _STRAIGHT_MAX_SPEED = 1000
 _DEFAULT_TURN_SPEED = 300
 # Nombre de bouts droits freinés avant un virage (0 = off, max 3).
 _DEFAULT_LOOKAHEAD = 1
+# Types de bout reconnus (course : intersection ≡ droit).
+_STRAIGHT_LIKE = frozenset({"straight", "intersection"})
+_TURN_TYPES = frozenset({"left", "right"})
+_MANUAL_TURN_TYPES = frozenset({"straight", "left", "right", "intersection"})
 
 _ROOT = Path(__file__).resolve().parent.parent
 # Map active (reprise au redémarrage) + pointeur vers la dernière course nommée.
@@ -69,13 +129,98 @@ def segment_length(left: float, right: float) -> float:
     return max(0.0, (float(left) + float(right)) / 2.0)
 
 
-def classify_turn(left: float, right: float) -> str:
-    """straight / right / left selon l'écart relatif des roues (robuste au bruit de ±1–5 cm)."""
+def _slip_ratio(left: float, right: float) -> float:
+    avg = max(segment_length(left, right), 1.0)
+    return abs(float(left) - float(right)) / avg
+
+
+def classify_turn_detail(left: float, right: float) -> dict[str, Any]:
+    """Classification détaillée : turn + incertitude (slip 8 % / 12 % + |L−R| absolu)."""
     left_f, right_f = float(left), float(right)
-    avg = max(segment_length(left_f, right_f), 1.0)
-    if abs(left_f - right_f) / avg < _TURN_SLIP:
-        return "straight"
-    return "right" if right_f < left_f else "left"
+    avg = segment_length(left_f, right_f)
+    diff = abs(left_f - right_f)
+    slip = diff / max(avg, 1.0)
+    direction = "right" if right_f < left_f else "left"
+    # |L−R| >= seuil fort → virage même si slip < 12 %.
+    if diff >= _TURN_ABS_DIFF_STRONG:
+        turn, uncertain = direction, slip < _TURN_SLIP_TURN
+    elif slip < _TURN_SLIP_STRAIGHT:
+        turn, uncertain = "straight", False
+    elif slip >= _TURN_SLIP_TURN:
+        turn, uncertain = direction, False
+    else:
+        # Zone grise 8–12 % : longueur courte + écart absolu → virage probable.
+        if diff >= _UNCERTAIN_MIN_ABS_DIFF and avg <= _UNCERTAIN_MAX_AVG_LEN:
+            turn, uncertain = direction, True
+        else:
+            turn, uncertain = "straight", True
+    return {
+        "turn": turn,
+        "uncertain": uncertain,
+        "slip": round(slip, 4),
+        "absDiff": round(diff, 2),
+        "avgLen": round(avg, 2),
+    }
+
+
+def classify_turn(left: float, right: float) -> str:
+    """straight / right / left (intersection se pose après la géométrie)."""
+    return str(classify_turn_detail(left, right)["turn"])
+
+
+def piece_kind_from_track_id(track_id: Any) -> str | None:
+    """Kind Anki depuis trackID, ou None si inconnu / absent."""
+    try:
+        tid = int(track_id)
+    except (TypeError, ValueError):
+        return None
+    return _PIECE_KIND.get(tid)
+
+
+def apply_track_id_hints(sample: dict[str, Any]) -> dict[str, Any]:
+    """Enrichit un échantillon avec trackId : type de pièce + classification renforcée.
+
+    wheelDistance reste la source de direction L/R ; trackID confirme le *genre* de pièce.
+    Sans trackId (anciennes maps / host muet), comportement inchangé.
+    """
+    out = dict(sample)
+    tid = out.get("trackId")
+    if tid is None:
+        return out
+    try:
+        tid_i = int(tid)
+    except (TypeError, ValueError):
+        return out
+    out["trackId"] = tid_i
+    kind = _PIECE_KIND.get(tid_i)
+    out["pieceKind"] = kind
+    if out.get("turnLocked"):
+        return out
+    detail = classify_turn_detail(out.get("left", 0), out.get("right", 0))
+    direction = "right" if float(out.get("right", 0)) < float(out.get("left", 0)) else "left"
+    if kind == "start":
+        out["turn"] = "straight"
+        out["turnUncertain"] = False
+        out["piece"] = "start"
+        # 33 = moitié avec barre ; 34 = première moitié ~33 cm.
+        out["startLine"] = tid_i == 33 or bool(out.get("startLine")) or is_start_line(out)
+    elif kind == "intersection":
+        out["turn"] = "intersection"
+        out["turnUncertain"] = False
+        out["piece"] = "intersection"
+        out["startLine"] = False
+    elif kind == "straight":
+        out["turn"] = "straight"
+        out["turnUncertain"] = False
+        out["startLine"] = bool(out.get("startLine")) or is_start_line(out)
+    elif kind == "curve":
+        out["turn"] = direction
+        out["turnUncertain"] = False
+        out["startLine"] = False
+    else:
+        out["turn"] = detail["turn"]
+        out["turnUncertain"] = bool(detail["uncertain"])
+    return out
 
 
 def is_start_line(sample: dict[str, Any]) -> bool:
@@ -84,14 +229,27 @@ def is_start_line(sample: dict[str, Any]) -> bool:
     return segment_length(left, right) <= _START_LINE_MAX_LEN and abs(left - right) <= _START_LINE_MAX_DIFF
 
 
+def is_start_half(sample: dict[str, Any]) -> bool:
+    """Première moitié de la pièce START (~33 cm), avant le trait 22/22."""
+    left, right = float(sample["left"]), float(sample["right"])
+    length = segment_length(left, right)
+    if length < _START_HALF_MIN_LEN or length > _START_HALF_MAX_LEN:
+        return False
+    if abs(left - right) > _START_HALF_MAX_DIFF:
+        return False
+    return _slip_ratio(left, right) < _TURN_SLIP_TURN
+
+
 def turn_summary(segments: list[dict[str, Any]]) -> dict[str, Any]:
     """Bilan des virages : une boucle fermée = ±4 quarts nets (0 si circuit en 8)."""
     rights = sum(1 for s in segments if s.get("turn") == "right")
     lefts = sum(1 for s in segments if s.get("turn") == "left")
+    intersections = sum(1 for s in segments if s.get("turn") == "intersection")
     net = rights - lefts
     return {
         "rights": rights,
         "lefts": lefts,
+        "intersections": intersections,
         "netQuarters": net,
         "closed": net in (-4, 0, 4),
     }
@@ -133,49 +291,245 @@ def sample_confidence(a: dict[str, Any], b: dict[str, Any], ratio: float = _MATC
     return round((side(a["left"], b["left"]) + side(a["right"], b["right"])) / 2.0, 3)
 
 
+def _rotate_lap(lap: list[dict[str, Any]], start: int) -> list[dict[str, Any]]:
+    """Rotation circulaire ; ré-indexe id = 0..n-1."""
+    if not lap:
+        return []
+    n = len(lap)
+    k = int(start) % n
+    rotated = lap[k:] + lap[:k]
+    return [{**s, "id": i} for i, s in enumerate(rotated)]
+
+
+def _start_line_indices(lap: list[dict[str, Any]]) -> list[int]:
+    return [i for i, s in enumerate(lap) if is_start_line(s)]
+
+
+def _best_lap_shift(reference: list[dict[str, Any]], other: list[dict[str, Any]]) -> int:
+    """Décalage circulaire de `other` qui maximise la confiance vs `reference`."""
+    if not reference or not other:
+        return 0
+    n = min(len(reference), len(other))
+    best_k, best_score = 0, -1.0
+    for k in range(len(other)):
+        rotated = other[k:] + other[:k]
+        score = sum(sample_confidence(reference[i], rotated[i]) for i in range(n))
+        if score > best_score:
+            best_score, best_k = score, k
+    return best_k
+
+
+def align_laps_on_start_line(
+    lap1: list[dict[str, Any]],
+    lap2: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Aligne les deux tours pour que le trait ligne de départ (22/22) soit à l'index 0.
+
+    - Si les deux tours ont un 22/22 : rotation sur ce trait (méthode `start_line`).
+    - Si un seul l'a : on ancre celui-là, puis meilleur décalage circulaire de l'autre.
+    - Si aucun : meilleur décalage de tour2 vs tour1 (`best_shift`).
+    Les longueurs sont ensuite égalisées (troncature au plus court) pour la fusion.
+    """
+    meta: dict[str, Any] = {
+        "aligned": False,
+        "method": None,
+        "lap1Start": None,
+        "lap2Start": None,
+        "shift1": 0,
+        "shift2": 0,
+        "trimmed": None,
+    }
+    out1 = list(lap1)
+    out2 = list(lap2)
+    s1 = _start_line_indices(out1)
+    s2 = _start_line_indices(out2)
+    meta["lap1Start"] = s1[0] if s1 else None
+    meta["lap2Start"] = s2[0] if s2 else None
+
+    if s1:
+        meta["shift1"] = s1[0]
+        out1 = _rotate_lap(out1, s1[0])
+    if s2:
+        meta["shift2"] = s2[0]
+        out2 = _rotate_lap(out2, s2[0])
+
+    if s1 and s2:
+        meta["aligned"] = True
+        meta["method"] = "start_line"
+    elif s1 and out2:
+        # Tour2 sans ligne de départ lisible : caler sur le tour1 déjà ancré en 0.
+        k = _best_lap_shift(out1, out2)
+        meta["shift2"] = k
+        out2 = _rotate_lap(out2, k)
+        meta["aligned"] = True
+        meta["method"] = "start_line+best_shift"
+    elif s2 and out1:
+        k = _best_lap_shift(out2, out1)
+        meta["shift1"] = k
+        out1 = _rotate_lap(out1, k)
+        meta["aligned"] = True
+        meta["method"] = "start_line+best_shift"
+    elif out1 and out2:
+        k = _best_lap_shift(out1, out2)
+        meta["shift2"] = k
+        out2 = _rotate_lap(out2, k)
+        meta["aligned"] = True
+        meta["method"] = "best_shift"
+
+    n = min(len(out1), len(out2)) if out1 and out2 else len(out1)
+    if out1 and out2 and (len(out1) != n or len(out2) != n):
+        meta["trimmed"] = {"lap1": len(out1), "lap2": len(out2), "to": n}
+        out1 = [{**s, "id": i} for i, s in enumerate(out1[:n])]
+        out2 = [{**s, "id": i} for i, s in enumerate(out2[:n])]
+
+    return out1, out2, meta
+
+
+def _lap_sample_turn(sample: dict[str, Any]) -> dict[str, Any]:
+    """Classification depuis L/R (ignore le turn stocké à l'acquisition — peut être obsolète)."""
+    return classify_turn_detail(sample["left"], sample["right"])
+
+
 def merge_lap_samples(
     lap1: list[dict[str, Any]],
     lap2: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Fusionne deux tours numérotés : moyenne L/R, garde les deux mesures + confiance."""
+    """Fusionne deux tours alignés sans noyer un virage dans une moyenne contradictoire.
+
+    - Même classe → moyenne L/R.
+    - Virage vs droit (ou G vs D) → on garde les mesures du virage le plus franc ; uncertain.
+    - START 22/22 : signature préservée (pas de moyenne destructrice).
+    """
     n = len(lap1)
     if n <= 0:
-        return [], {"segmentCount": 0, "matchedCount": 0, "meanConfidence": 0.0}
+        return [], {
+            "segmentCount": 0,
+            "matchedCount": 0,
+            "meanConfidence": 0.0,
+            "matchRatio": _MATCH_RATIO,
+            "matchRatioMeaning": _MATCH_RATIO_MEANING,
+            "turnConflicts": 0,
+        }
     merged: list[dict[str, Any]] = []
     matched_count = 0
     conf_sum = 0.0
+    turn_conflicts = 0
     for i in range(n):
         a = lap1[i]
         b = lap2[i] if i < len(lap2) else None
+        a_start = is_start_line(a)
+        b_start = bool(b is not None and is_start_line(b))
+        detail_a = _lap_sample_turn(a)
+        detail_b = _lap_sample_turn(b) if b is not None else None
+        conflict = False
+        merge_mode = "lap1_only"
+
         if b is None:
             conf = 0.0
             matched = False
             left = float(a["left"])
             right = float(a["right"])
-        else:
+            detail = detail_a
+        elif a_start and b_start:
             conf = sample_confidence(a, b)
             matched = samples_match(a, b)
             left = (float(a["left"]) + float(b["left"])) / 2.0
             right = (float(a["right"]) + float(b["right"])) / 2.0
+            detail = classify_turn_detail(left, right)
+            merge_mode = "average"
             conf_sum += conf
             if matched:
                 matched_count += 1
+        elif a_start or b_start:
+            src = a if a_start else b
+            assert src is not None
+            left = float(src["left"])
+            right = float(src["right"])
+            conf = sample_confidence(a, b) if b is not None else 0.0
+            matched = False
+            detail = classify_turn_detail(left, right)
+            merge_mode = "start_signature"
+            conf_sum += conf
+        else:
+            conf = sample_confidence(a, b)
+            matched = samples_match(a, b)
+            conf_sum += conf
+            assert detail_b is not None
+            turn_a = str(detail_a["turn"])
+            turn_b = str(detail_b["turn"])
+            if turn_a == turn_b:
+                left = (float(a["left"]) + float(b["left"])) / 2.0
+                right = (float(a["right"]) + float(b["right"])) / 2.0
+                detail = classify_turn_detail(left, right)
+                # Préserver la classe commune (évite qu'une moyenne borderline redevienne droit).
+                if turn_a in _TURN_TYPES:
+                    detail = {**detail, "turn": turn_a, "uncertain": bool(detail_a["uncertain"] or detail_b["uncertain"])}
+                merge_mode = "average"
+                if matched:
+                    matched_count += 1
+            else:
+                # Contradiction : ne pas moyenner aveuglément.
+                conflict = True
+                turn_conflicts += 1
+                matched = False
+                abs_a = float(detail_a["absDiff"])
+                abs_b = float(detail_b["absDiff"])
+                prefer_a = False
+                if turn_a in _TURN_TYPES and turn_b not in _TURN_TYPES:
+                    prefer_a = True
+                elif turn_b in _TURN_TYPES and turn_a not in _TURN_TYPES:
+                    prefer_a = False
+                else:
+                    prefer_a = abs_a >= abs_b
+                src = a if prefer_a else b
+                src_detail = detail_a if prefer_a else detail_b
+                left = float(src["left"])
+                right = float(src["right"])
+                detail = {**src_detail, "uncertain": True}
+                merge_mode = "prefer_lap1" if prefer_a else "prefer_lap2"
+
+        start = is_start_line({"left": left, "right": right}) or a_start or b_start
+        turn = "straight" if start else str(detail["turn"])
+        # trackId : préférer lap1, sinon lap2 (renfort classification, pas obligatoire).
+        track_id = a.get("trackId") if a.get("trackId") is not None else (b.get("trackId") if b else None)
+        track_loc = a.get("trackLocation") if a.get("trackLocation") is not None else (
+            b.get("trackLocation") if b else None
+        )
         seg = {
             "id": i,
             "left": round(left, 3),
             "right": round(right, 3),
-            "turn": classify_turn(left, right),
+            "turn": turn,
             "length": round(segment_length(left, right), 3),
             "maxSpeed": int(a.get("maxSpeed", 700)),
-            "lap1": {"left": a["left"], "right": a["right"], "turn": a.get("turn")},
+            "startLine": start,
+            "turnUncertain": False if start else bool(detail.get("uncertain") or conflict),
+            "turnConflict": conflict,
+            "mergeMode": merge_mode,
+            "lap1": {
+                "left": a["left"],
+                "right": a["right"],
+                "turn": detail_a["turn"],
+                "trackId": a.get("trackId"),
+            },
             "lap2": (
-                {"left": b["left"], "right": b["right"], "turn": b.get("turn")}
-                if b is not None
+                {
+                    "left": b["left"],
+                    "right": b["right"],
+                    "turn": detail_b["turn"] if detail_b else None,
+                    "trackId": b.get("trackId"),
+                }
+                if b is not None and detail_b is not None
                 else None
             ),
             "matched": matched,
             "confidence": conf,
         }
+        if track_id is not None:
+            seg["trackId"] = track_id
+        if track_loc is not None:
+            seg["trackLocation"] = track_loc
+        seg = apply_track_id_hints(seg)
         merged.append(seg)
     mean_conf = round(conf_sum / n, 3) if n else 0.0
     meta = {
@@ -184,16 +538,21 @@ def merge_lap_samples(
         "matchedCount": matched_count,
         "meanConfidence": mean_conf,
         "matchRatio": _MATCH_RATIO,
+        "matchRatioMeaning": _MATCH_RATIO_MEANING,
+        "turnConflicts": turn_conflicts,
+        "concordanceOk": turn_conflicts == 0 and matched_count == n and n > 0,
     }
     return merged, meta
 
 
 def _is_straight_seg(seg: dict[str, Any]) -> bool:
-    return _turn_dir(seg) == "straight"
+    """Droits + intersections (géométrie / profil de course identiques)."""
+    return _turn_dir(seg) in _STRAIGHT_LIKE
 
 
 def _turn_dir(seg: dict[str, Any]) -> str:
-    return str(seg.get("turn") or classify_turn(seg.get("left", 0), seg.get("right", 0)))
+    t = str(seg.get("turn") or classify_turn(seg.get("left", 0), seg.get("right", 0)))
+    return t if t in _MANUAL_TURN_TYPES else classify_turn(seg.get("left", 0), seg.get("right", 0))
 
 
 def _clamp_speed(v: float) -> int:
@@ -320,20 +679,29 @@ def _close_loop_path(path: list[dict[str, float]]) -> list[dict[str, float]]:
     return closed
 
 
-def build_geometry(segments: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, float]]]:
-    """Dessin idéalisé : droit = longueur mesurée, virage = arc officiel de 90° (rayon fixe).
+def _straight_draw_length(seg: dict[str, Any], *, canonical: bool) -> float:
+    """Longueur de tracé d'un droit / intersection (mesurée ou canonique)."""
+    if not canonical:
+        return max(segment_length(seg.get("left", 0), seg.get("right", 0)), 1.0)
+    if seg.get("startLine") or is_start_line(seg):
+        return _CANON_START_LINE_CM
+    if seg.get("piece") == "start" or is_start_half(seg):
+        return _CANON_START_HALF_CM
+    return _CANON_STRAIGHT_CM
 
-    `turn` de chaque bout est déjà décidé (classification ou correction manuelle).
-    L'écart de fermeture éventuel (bout mal classé) est réparti le long du tracé.
-    """
-    x, y, heading = 0.0, 0.0, -math.pi / 2  # départ vers le haut de l'écran
+
+def _trace_path(
+    segments: list[dict[str, Any]], *, canonical: bool = False
+) -> tuple[list[dict[str, float]], list[tuple[int, int]], float]:
+    """Trace le parcours ouvert ; retourne path, ranges par segment, heading final."""
+    x, y, heading = 0.0, 0.0, -math.pi / 2
     path: list[dict[str, float]] = [{"x": x, "y": y}]
     ranges: list[tuple[int, int]] = []
     for seg in segments:
         turn = seg.get("turn") or classify_turn(seg["left"], seg["right"])
         start_idx = len(path) - 1
-        if turn == "straight":
-            length = max(segment_length(seg["left"], seg["right"]), 1.0)
+        if turn in _STRAIGHT_LIKE:
+            length = _straight_draw_length(seg, canonical=canonical)
             steps = max(4, int(length / 4))
             for _ in range(steps):
                 x += math.cos(heading) * length / steps
@@ -350,12 +718,19 @@ def build_geometry(segments: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
                 path.append({"x": x, "y": y})
             heading += d_head
         ranges.append((start_idx, len(path) - 1))
+    return path, ranges, heading
 
-    path = _close_loop_path(path)
+
+def _segments_from_path(
+    segments: list[dict[str, Any]],
+    path: list[dict[str, float]],
+    ranges: list[tuple[int, int]],
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for i, (seg, (a, b)) in enumerate(zip(segments, ranges)):
         left, right = float(seg["left"]), float(seg["right"])
         seg_path = [{"x": round(path[j]["x"], 2), "y": round(path[j]["y"], 2)} for j in range(a, b + 1)]
+        turn = seg.get("turn") or classify_turn(left, right)
         out.append(
             {
                 **seg,
@@ -363,9 +738,9 @@ def build_geometry(segments: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
                 "left": left,
                 "right": right,
                 "length": round(segment_length(left, right), 2),
-                "turn": seg.get("turn") or classify_turn(left, right),
+                "turn": turn,
                 "maxSpeed": int(seg.get("maxSpeed", 700)),
-                "startLine": is_start_line(seg),
+                "startLine": bool(seg.get("startLine")) or is_start_line(seg),
                 "x0": seg_path[0]["x"],
                 "y0": seg_path[0]["y"],
                 "x1": seg_path[-1]["x"],
@@ -373,10 +748,68 @@ def build_geometry(segments: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
                 "path": seg_path,
             }
         )
-    closed = [{"x": round(p["x"], 2), "y": round(p["y"], 2)} for p in path]
-    if closed:
-        closed.append(dict(closed[0]))
-    return out, closed
+    return out
+
+
+def _round_path(path: list[dict[str, float]], *, close: bool = False) -> list[dict[str, float]]:
+    out = [{"x": round(p["x"], 2), "y": round(p["y"], 2)} for p in path]
+    if close and out:
+        out.append(dict(out[0]))
+    return out
+
+
+def build_geometry(
+    segments: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, float]], dict[str, Any], list[dict[str, Any]], list[dict[str, float]], list[dict[str, float]]]:
+    """Dessin idéalisé : droit/intersection = longueur, virage = arc 90°.
+
+    Affichage par défaut = parcours *ouvert* (l'écart fin→début reste visible).
+    Retourne (segments ouverts, path ouvert, open_meta, open_geom, path canonique ouvert,
+    path fermé cosmétique).
+    """
+    open_path, ranges, heading = _trace_path(segments, canonical=False)
+    sx, sy = open_path[0]["x"], open_path[0]["y"]
+    ex, ey = open_path[-1]["x"], open_path[-1]["y"]
+    gap = math.hypot(sx - ex, sy - ey)
+    heading_err_deg = abs((_angle_wrap(heading - (-math.pi / 2))) * 180.0 / math.pi)
+    if heading_err_deg > 180.0:
+        heading_err_deg = 360.0 - heading_err_deg
+    open_meta = {
+        "gapCm": round(gap, 2),
+        "headingErrorDeg": round(heading_err_deg, 1),
+        "endXY": {"x": round(ex, 2), "y": round(ey, 2)},
+        "startXY": {"x": round(sx, 2), "y": round(sy, 2)},
+    }
+
+    display = _segments_from_path(segments, open_path, ranges)
+    open_segments = display  # même géométrie pour détection d'intersection
+    closed_path = _close_loop_path([dict(p) for p in open_path])
+    closed_segs = _segments_from_path(segments, closed_path, ranges)
+
+    # Canonique ouvert (mêmes virages, longueurs officielles) — aussi sans close forcé.
+    canon_path, canon_ranges, _ = _trace_path(segments, canonical=True)
+    for i, ((_a, _b), (ca, cb)) in enumerate(zip(ranges, canon_ranges)):
+        cpath = [{"x": round(canon_path[j]["x"], 2), "y": round(canon_path[j]["y"], 2)} for j in range(ca, cb + 1)]
+        display[i]["pathCanonical"] = cpath
+        display[i]["pathClosed"] = closed_segs[i]["path"]
+        display[i]["x0Open"] = display[i]["x0"]
+        display[i]["y0Open"] = display[i]["y0"]
+        display[i]["x1Open"] = display[i]["x1"]
+        display[i]["y1Open"] = display[i]["y1"]
+
+    path_open = _round_path(open_path, close=False)
+    path_closed = _round_path(closed_path, close=True)
+    path_canonical = _round_path(canon_path, close=False)
+    open_meta["pathOpen"] = path_open
+    return display, path_open, open_meta, open_segments, path_canonical, path_closed
+
+
+def _angle_wrap(a: float) -> float:
+    while a > math.pi:
+        a -= 2 * math.pi
+    while a < -math.pi:
+        a += 2 * math.pi
+    return a
 
 
 def _map_bounds(path: list[dict[str, float]]) -> dict[str, float]:
@@ -385,35 +818,434 @@ def _map_bounds(path: list[dict[str, float]]) -> dict[str, float]:
     return {"minX": min(xs), "maxX": max(xs), "minY": min(ys), "maxY": max(ys)}
 
 
+def annotate_start_piece(segments: list[dict[str, Any]]) -> dict[str, Any]:
+    """Marque la paire (~33 cm + 22/22) comme une seule pièce START physique (2 événements)."""
+    n = len(segments)
+    meta: dict[str, Any] = {"found": False, "lineIndex": None, "halfIndex": None, "group": None}
+    if n < 2:
+        return meta
+    for i, seg in enumerate(segments):
+        if not (seg.get("startLine") or is_start_line(seg)):
+            continue
+        prev_i = (i - 1) % n
+        prev = segments[prev_i]
+        if not (is_start_half(prev) or (prev.get("piece") == "start" and not prev.get("startLine"))):
+            # Accepter aussi un bout quasi-droit dans la fenêtre de longueur START.
+            length = segment_length(prev.get("left", 0), prev.get("right", 0))
+            if not (_START_HALF_MIN_LEN <= length <= _START_HALF_MAX_LEN and _is_straight_seg(prev)):
+                continue
+        group = f"start-{i}"
+        seg["piece"] = "start"
+        seg["startLine"] = True
+        seg["startPieceGroup"] = group
+        seg["turn"] = "straight"
+        prev["piece"] = "start"
+        prev["startLine"] = False
+        prev["startPieceGroup"] = group
+        if not prev.get("turnLocked"):
+            prev["turn"] = "straight"
+        meta.update({"found": True, "lineIndex": i, "halfIndex": prev_i, "group": group})
+        break
+    return meta
+
+
+def _seg_mid(seg: dict[str, Any]) -> tuple[float, float]:
+    return ((float(seg["x0"]) + float(seg["x1"])) / 2.0, (float(seg["y0"]) + float(seg["y1"])) / 2.0)
+
+
+def _seg_dir(seg: dict[str, Any]) -> tuple[float, float]:
+    dx = float(seg["x1"]) - float(seg["x0"])
+    dy = float(seg["y1"]) - float(seg["y0"])
+    norm = math.hypot(dx, dy) or 1.0
+    return dx / norm, dy / norm
+
+
+def _segments_intersect(
+    a: dict[str, Any], b: dict[str, Any]
+) -> tuple[bool, tuple[float, float] | None]:
+    """Intersection propre des segments [a0,a1] et [b0,b1] (pas seulement un sommet partagé)."""
+    ax, ay, bx, by = float(a["x0"]), float(a["y0"]), float(a["x1"]), float(a["y1"])
+    cx, cy, dx, dy = float(b["x0"]), float(b["y0"]), float(b["x1"]), float(b["y1"])
+
+    def cross(ox: float, oy: float, px: float, py: float, qx: float, qy: float) -> float:
+        return (px - ox) * (qy - oy) - (py - oy) * (qx - ox)
+
+    d1 = cross(cx, cy, dx, dy, ax, ay)
+    d2 = cross(cx, cy, dx, dy, bx, by)
+    d3 = cross(ax, ay, bx, by, cx, cy)
+    d4 = cross(ax, ay, bx, by, dx, dy)
+    if ((d1 > 0 and d2 > 0) or (d1 < 0 and d2 < 0) or (d3 > 0 and d4 > 0) or (d3 < 0 and d4 < 0)):
+        return False, None
+    if abs(d1) < 1e-9 and abs(d2) < 1e-9:
+        return False, None  # colinéaires : pas une croix nette
+    # Point d'intersection approximatif
+    denom = (ax - bx) * (cy - dy) - (ay - by) * (cx - dx)
+    if abs(denom) < 1e-9:
+        return False, None
+    t = ((ax - cx) * (cy - dy) - (ay - cy) * (cx - dx)) / denom
+    return True, (ax + t * (bx - ax), ay + t * (by - ay))
+
+
+def detect_intersections(
+    segments: list[dict[str, Any]],
+    *,
+    geom: list[dict[str, Any]] | None = None,
+    open_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Propose INTERSECTION sur deux passages distincts (index inchangés).
+
+    La géométrie utilisée est `geom` si fournie (parcours ouvert), sinon `segments`.
+    Conditions : croisement réel, orientation ≈ 90°, centres ≤ tolérance configurable.
+    """
+    n = len(segments)
+    g = geom if geom is not None else segments
+    if len(g) != n:
+        g = segments
+    gap = float((open_meta or {}).get("gapCm") or 0.0)
+    if gap > _INTERSECTION_MAX_OPEN_GAP_CM:
+        return {
+            "count": 0,
+            "pairs": [],
+            "segmentIds": [],
+            "skippedReason": "openGap",
+            "openGapCm": round(gap, 2),
+        }
+    pairs: list[dict[str, Any]] = []
+    marked: set[int] = set()
+    for i in range(n):
+        a = segments[i]
+        ga = g[i]
+        if not _is_straight_seg(a) or a.get("turnLocked"):
+            continue
+        if a.get("piece") == "start":
+            continue
+        for j in range(i + 1, n):
+            # Voisins dans la séquence : pas une croix de passages distincts.
+            if j == i + 1 or (i == 0 and j == n - 1):
+                continue
+            b = segments[j]
+            gb = g[j]
+            if not _is_straight_seg(b) or b.get("turnLocked"):
+                continue
+            if b.get("piece") == "start":
+                continue
+            hit, _pt = _segments_intersect(ga, gb)
+            if not hit:
+                continue
+            dax, day = _seg_dir(ga)
+            dbx, dby = _seg_dir(gb)
+            # |cos θ| faible ⇒ directions proches de 90°.
+            if abs(dax * dbx + day * dby) > _INTERSECTION_MAX_ABS_DOT:
+                continue
+            max_, may = _seg_mid(ga)
+            mbx, mby = _seg_mid(gb)
+            center_dist = math.hypot(max_ - mbx, may - mby)
+            if center_dist > _INTERSECTION_CENTER_TOL_CM:
+                continue
+            # Deux passages restent distincts dans la séquence.
+            a["turn"] = "intersection"
+            b["turn"] = "intersection"
+            a["intersectionWith"] = j
+            b["intersectionWith"] = i
+            marked.add(i)
+            marked.add(j)
+            pairs.append({"a": i, "b": j, "centerDistCm": round(center_dist, 2)})
+    return {"count": len(pairs), "pairs": pairs, "segmentIds": sorted(marked)}
+
+
+def length_flag(seg: dict[str, Any]) -> str | None:
+    """'short' / 'long' si longueur anormale ; None pour START et longueurs plausibles.
+
+    La ligne 22/22 (~22 cm) n'est pas « short » (seuil 18). Un parasite plus court l'est.
+    """
+    length = segment_length(seg.get("left", 0), seg.get("right", 0))
+    # Pièce START annotée (deux événements) : ne pas alerter.
+    if seg.get("piece") == "start":
+        return None
+    # Moitié START ~33 cm (même avant annotation complète).
+    if is_start_half(seg):
+        return None
+    if length < _LEN_SHORT_CM:
+        return "short"
+    if length > _LEN_LONG_CM:
+        return "long"
+    return None
+
+
+def annotate_length_flags(segments: list[dict[str, Any]]) -> dict[str, Any]:
+    """Marque lengthFlag sur chaque segment (pas d'ajout/suppression de pièces)."""
+    short_ids: list[int] = []
+    long_ids: list[int] = []
+    for s in segments:
+        flag = length_flag(s)
+        if flag:
+            s["lengthFlag"] = flag
+            (short_ids if flag == "short" else long_ids).append(int(s["id"]))
+        else:
+            s.pop("lengthFlag", None)
+    return {"short": short_ids, "long": long_ids}
+
+
+def validate_circuit(segments: list[dict[str, Any]], open_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Avertissements de fermeture / incertitude / longueurs — n'invente aucune pièce.
+
+    Distingue `geometricOk` (boucle) de la concordance entre tours (`concordanceWarnings`).
+    """
+    warnings: list[str] = []
+    concordance_warnings: list[str] = []
+    geometry_warnings: list[str] = []
+    uncertain = [int(s["id"]) for s in segments if s.get("turnUncertain") and not s.get("turnLocked")]
+    if uncertain:
+        warnings.append(f"Segments incertains (classification) : {uncertain}")
+    mismatched = [int(s["id"]) for s in segments if s.get("matched") is False]
+    conflicts = [int(s["id"]) for s in segments if s.get("turnConflict")]
+    if mismatched:
+        msg = f"Segments non appariés entre les 2 tours : {mismatched}"
+        warnings.append(msg)
+        concordance_warnings.append(msg)
+    if conflicts:
+        msg = f"Classifications contradictoires tour1/tour2 : {conflicts}"
+        warnings.append(msg)
+        concordance_warnings.append(msg)
+    short_ids = [int(s["id"]) for s in segments if s.get("lengthFlag") == "short"]
+    long_ids = [int(s["id"]) for s in segments if s.get("lengthFlag") == "long"]
+    if short_ids:
+        warnings.append(f"Longueurs anormalement courtes (< {_LEN_SHORT_CM:.0f} cm) : {short_ids}")
+    if long_ids:
+        warnings.append(
+            f"Longueurs anormalement longues (> {_LEN_LONG_CM:.0f} cm, possible trait manqué) : {long_ids}"
+        )
+    start_lines = [int(s["id"]) for s in segments if s.get("startLine")]
+    start_pieces = [int(s["id"]) for s in segments if s.get("piece") == "start"]
+    if not start_lines:
+        msg = "Aucune ligne de départ (22/22) détectée"
+        warnings.append(msg)
+        geometry_warnings.append(msg)
+    elif len(start_lines) > 1:
+        msg = f"Plusieurs lignes de départ candidates : {start_lines}"
+        warnings.append(msg)
+        geometry_warnings.append(msg)
+    if start_lines and len(start_pieces) < 2:
+        msg = "Pièce START incomplète : trait ~33 cm manquant ou non apparié au 22/22"
+        warnings.append(msg)
+        geometry_warnings.append(msg)
+    summary = turn_summary(segments)
+    if not summary.get("closed"):
+        msg = (
+            f"Boucle virages non standard : {summary.get('rights')} D / {summary.get('lefts')} G "
+            f"(net {summary.get('netQuarters')} quarts, attendu ±4 ou 0)"
+        )
+        warnings.append(msg)
+        geometry_warnings.append(msg)
+    gap = float((open_meta or {}).get("gapCm") or 0.0)
+    heading_err = float((open_meta or {}).get("headingErrorDeg") or 0.0)
+    if gap > _LOOP_GAP_WARN_CM:
+        msg = (
+            f"Fermeture (avant déformation) : écart fin→début {gap:.1f} cm (seuil {_LOOP_GAP_WARN_CM})"
+        )
+        warnings.append(msg)
+        geometry_warnings.append(msg)
+    if heading_err > _LOOP_HEADING_WARN_DEG:
+        msg = (
+            f"Fermeture (avant déformation) : écart d'orientation {heading_err:.1f}° "
+            f"(seuil {_LOOP_HEADING_WARN_DEG})"
+        )
+        warnings.append(msg)
+        geometry_warnings.append(msg)
+    geometric_ok = (
+        bool(summary.get("closed"))
+        and gap <= _LOOP_GAP_WARN_CM
+        and heading_err <= _LOOP_HEADING_WARN_DEG
+        and bool(start_lines)
+    )
+    return {
+        "ok": len(warnings) == 0,
+        "geometricOk": geometric_ok,
+        "warnings": warnings,
+        "geometryWarnings": geometry_warnings,
+        "concordanceWarnings": concordance_warnings,
+        "uncertainSegmentIds": uncertain,
+        "mismatchedSegmentIds": mismatched,
+        "conflictSegmentIds": conflicts,
+        "shortSegmentIds": short_ids,
+        "longSegmentIds": long_ids,
+        "gapCm": gap,
+        "headingErrorDeg": heading_err,
+        "turnSummary": summary,
+        "startLineIndexes": start_lines,
+        "startPieceIndexes": start_pieces,
+    }
+
+
 # Mesures et annotations conservées quand on redessine une map existante.
-_SEGMENT_KEEP_KEYS = ("left", "right", "maxSpeed", "turn", "turnLocked", "lap1", "lap2", "matched", "confidence")
+_SEGMENT_KEEP_KEYS = (
+    "left", "right", "maxSpeed", "turn", "turnLocked", "lap1", "lap2", "matched", "confidence",
+    "startLine", "piece", "startPieceGroup", "turnUncertain",
+    "trackId", "trackLocation", "pieceKind", "turnConflict", "mergeMode",
+)
 
 
 def _raw_from_segments(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Segments d'une map → mesures à redessiner. Le type de virage n'est gardé que s'il a été
-    corrigé à la main (sinon il est reclassé, ce qui met à jour les anciennes maps)."""
+    """Segments d'une map → mesures à redessiner. Le type n'est gardé que s'il a été
+    corrigé à la main (sinon reclassé). Les marqueurs START / incertitude sont recalculés."""
     out = []
     for s in segments:
         raw = {k: s[k] for k in _SEGMENT_KEEP_KEYS if k in s}
         raw.setdefault("maxSpeed", 700)
         if not raw.get("turnLocked"):
             raw.pop("turn", None)
+            # Reclasser pour bénéficier des nouveaux seuils.
+            detail = classify_turn_detail(raw["left"], raw["right"])
+            if raw.get("startLine") or is_start_line(raw):
+                raw["turn"] = "straight"
+                raw["startLine"] = True
+                raw["turnUncertain"] = False
+            else:
+                raw["turn"] = detail["turn"]
+                raw["turnUncertain"] = bool(detail["uncertain"])
+                raw.pop("startLine", None)
+            raw.pop("piece", None)
+            raw.pop("startPieceGroup", None)
+            raw.pop("intersectionWith", None)
         out.append(raw)
     return out
+
+
+def _enrich_map_segments(
+    segments: list[dict[str, Any]],
+    open_meta: dict[str, Any] | None = None,
+    *,
+    open_geom: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """START pairing + intersections (géométrie ouverte) + longueurs + validation."""
+    start_meta = annotate_start_piece(segments)
+    if open_geom is not None and len(open_geom) == len(segments):
+        for disp, og in zip(segments, open_geom):
+            for key in ("piece", "startLine", "startPieceGroup", "turn", "turnLocked"):
+                if key in disp:
+                    og[key] = disp[key]
+    inter_meta = detect_intersections(segments, geom=open_geom, open_meta=open_meta)
+    length_meta = annotate_length_flags(segments)
+    validation = validate_circuit(segments, open_meta)
+    return {
+        "startPiece": start_meta,
+        "intersections": inter_meta,
+        "lengthFlags": length_meta,
+        "validation": validation,
+    }
+
+
+def _lap_to_raw(lap: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tour brut → segments prêts pour `_map_from_raw` (pas de fusion)."""
+    out: list[dict[str, Any]] = []
+    for s in lap:
+        left, right = float(s["left"]), float(s["right"])
+        detail = classify_turn_detail(left, right)
+        start = bool(s.get("startLine")) or is_start_line(s)
+        raw = {
+            "left": left,
+            "right": right,
+            "maxSpeed": int(s.get("maxSpeed", 700)),
+            "turn": "straight" if start else str(detail["turn"]),
+            "startLine": start,
+            "turnUncertain": False if start else bool(detail["uncertain"]),
+        }
+        if s.get("trackId") is not None:
+            raw["trackId"] = s.get("trackId")
+        if s.get("trackLocation") is not None:
+            raw["trackLocation"] = s.get("trackLocation")
+        out.append(apply_track_id_hints(raw))
+    return out
+
+
+def _candidate_geometry_score(amap: dict[str, Any]) -> tuple[Any, ...]:
+    """Clé de tri : géométrie valide d'abord, puis plus petit gap / orientation."""
+    val = amap.get("validation") or {}
+    ol = amap.get("openLoop") or {}
+    ts = amap.get("turnSummary") or {}
+    gap = float(ol.get("gapCm") if ol.get("gapCm") is not None else val.get("gapCm") or 1e9)
+    heading = float(
+        ol.get("headingErrorDeg")
+        if ol.get("headingErrorDeg") is not None
+        else val.get("headingErrorDeg")
+        or 1e9
+    )
+    geometric_ok = bool(val.get("geometricOk"))
+    if geometric_ok is False and val.get("geometricOk") is None:
+        geometric_ok = bool(ts.get("closed")) and gap <= _LOOP_GAP_WARN_CM and heading <= _LOOP_HEADING_WARN_DEG
+    # 0 = préféré (valide), 1 = invalide
+    return (0 if geometric_ok else 1, gap, heading, -int(amap.get("segmentCount") or 0))
+
+
+def _candidate_brief(amap: dict[str, Any] | None, source: str) -> dict[str, Any]:
+    if not amap:
+        return {"source": source, "available": False}
+    val = amap.get("validation") or {}
+    ol = amap.get("openLoop") or {}
+    return {
+        "source": source,
+        "available": True,
+        "segmentCount": amap.get("segmentCount"),
+        "turnSummary": amap.get("turnSummary"),
+        "gapCm": ol.get("gapCm", val.get("gapCm")),
+        "headingErrorDeg": ol.get("headingErrorDeg", val.get("headingErrorDeg")),
+        "geometricOk": bool(val.get("geometricOk")),
+        "intersections": (amap.get("intersections") or {}).get("count", 0),
+        "validationOk": bool(val.get("ok")),
+    }
+
+
+def select_best_candidate_map(
+    candidates: dict[str, dict[str, Any] | None],
+    *,
+    prefer_order: tuple[str, ...] = ("fusion", "lap1", "lap2"),
+) -> tuple[str, dict[str, Any]]:
+    """Choisit la carte géométriquement la plus saine ; à score égal, préfère fusion puis lap1."""
+    available = [(name, amap) for name, amap in candidates.items() if amap]
+    if not available:
+        raise RuntimeError("Aucune carte candidate")
+    scored = sorted(
+        available,
+        key=lambda item: (_candidate_geometry_score(item[1]), prefer_order.index(item[0]) if item[0] in prefer_order else 99),
+    )
+    return scored[0][0], scored[0][1]
+
+
+def _attach_concordance(
+    target: dict[str, Any],
+    merged: list[dict[str, Any]],
+) -> None:
+    """Recopie lap1/lap2/matched sur la carte retenue (sans écraser L/R ni turn)."""
+    segs = target.get("segments") or []
+    if len(segs) != len(merged):
+        return
+    for seg, src in zip(segs, merged):
+        for key in ("lap1", "lap2", "matched", "confidence", "turnConflict", "mergeMode"):
+            if key in src:
+                seg[key] = src.get(key)
 
 
 class TrackController:
     def __init__(self, emit: Listener) -> None:
         self._emit = emit
-        # ——— mapping (2 tours) ———
+        # ——— mapping adaptatif (multi-tours) ———
         self.mapping = False
         self.mapping_vehicle: str | None = None
         self._skip_first = False
-        self._lap1: list[dict[str, Any]] = []
+        self._lap1: list[dict[str, Any]] = []  # compat anciennes maps / UI
         self._lap2: list[dict[str, Any]] = []
+        self._laps: list[list[dict[str, Any]]] = []  # tours complétés
+        self._current_lap: list[dict[str, Any]] = []
         self._laps_done = 0
         self._lap_len = 0
         self._last_comparisons: dict[str, Any] | None = None
+        self._mapping_started_at = 0.0
+        self._max_map_laps = _MAX_MAP_LAPS
+        self._max_map_sec = _MAX_MAP_SEC
+        self._best_map: dict[str, Any] | None = None
+        self._map_stable_streak = 0
+        self._tid_history: list[int] = []
+        self._loc_uncertain = False
         # ——— test de latence ———
         self.latency_active = False
         self.latency_vehicle: str | None = None
@@ -558,16 +1390,24 @@ class TrackController:
     # ——— état / géométrie ———
 
     def snapshot(self) -> dict[str, Any]:
-        preview = self._map_from_raw(self._lap1, draft=True) if self.mapping and self._lap1 else None
-        last = self._lap2[-1] if self._lap2 else (self._lap1[-1] if self._lap1 else None)
+        live = self._current_lap or self._lap1
+        preview = self._map_from_raw(live, draft=True) if self.mapping and live else None
+        if self.mapping and self._best_map and (self._laps_done >= 2):
+            preview = self._best_map
+        last = (self._current_lap[-1] if self._current_lap else None) or (
+            self._lap2[-1] if self._lap2 else (self._lap1[-1] if self._lap1 else None)
+        )
         return {
             "mapping": self.mapping,
             "mappingVehicle": self.mapping_vehicle,
-            "lap1Count": len(self._lap1),
-            "lap2Count": len(self._lap2),
+            "lap1Count": len(self._laps[0]) if self._laps else len(self._lap1),
+            "lap2Count": len(self._current_lap) if self._laps_done >= 1 else len(self._lap2),
             "lapsDone": self._laps_done,
-            "lapsRequired": 2,
-            "lapLen": self._lap_len or len(self._lap1),
+            "lapsRequired": self._max_map_laps,
+            "lapsMin": _MIN_LAPS_BEFORE_STOP,
+            "lapLen": self._lap_len or len(self._current_lap) or len(self._lap1),
+            "mappingMaxSec": self._max_map_sec,
+            "locUncertain": self._loc_uncertain,
             "latencyActive": self.latency_active,
             "latencyResult": self.latency_result,
             "raceActive": self.race_active,
@@ -590,8 +1430,25 @@ class TrackController:
         }
 
     def _map_from_raw(self, raw: list[dict[str, Any]], *, draft: bool = False) -> dict[str, Any]:
-        segments, path = build_geometry(raw)
-        start_lines = [s["id"] for s in segments if s["startLine"]]
+        # Classification L/R (+ trackId si présent) avant dessin ; turnLocked conservé.
+        prepared: list[dict[str, Any]] = []
+        for s in raw:
+            item = dict(s)
+            if not item.get("turnLocked"):
+                if item.get("startLine") or is_start_line(item):
+                    item["turn"] = "straight"
+                    item["startLine"] = True
+                    item["turnUncertain"] = False
+                else:
+                    detail = classify_turn_detail(item["left"], item["right"])
+                    item["turn"] = detail["turn"]
+                    item["turnUncertain"] = bool(detail["uncertain"])
+                item = apply_track_id_hints(item)
+            prepared.append(item)
+        segments, path_open, open_meta, open_geom, path_canonical, path_closed = build_geometry(prepared)
+        enrich = _enrich_map_segments(segments, open_meta, open_geom=open_geom)
+        start_lines = [s["id"] for s in segments if s.get("startLine")]
+        track_ids = [s.get("trackId") for s in segments if s.get("trackId") is not None]
         return {
             "model": "official",
             "createdAt": time.time(),
@@ -600,9 +1457,28 @@ class TrackController:
             "turnSummary": turn_summary(segments),
             "startLineIndex": start_lines[0] if len(start_lines) == 1 else None,
             "segments": segments,
-            "path": path,
+            # Par défaut : tracé ouvert (erreur de fermeture visible).
+            "path": path_open,
+            "pathOpen": path_open,
+            "pathClosed": path_closed,
+            "pathCanonical": path_canonical,
             "draft": draft,
-            "bounds": _map_bounds(path),
+            "bounds": _map_bounds(path_open),
+            "boundsClosed": _map_bounds(path_closed),
+            "boundsCanonical": _map_bounds(path_canonical),
+            "openLoop": {
+                "gapCm": open_meta.get("gapCm"),
+                "headingErrorDeg": open_meta.get("headingErrorDeg"),
+                "endXY": open_meta.get("endXY"),
+                "startXY": open_meta.get("startXY"),
+            },
+            "startPiece": enrich["startPiece"],
+            "intersections": enrich["intersections"],
+            "lengthFlags": enrich["lengthFlags"],
+            "validation": enrich["validation"],
+            "loopClosed": bool(enrich["validation"]["turnSummary"].get("closed")),
+            "trackIdCount": len(track_ids),
+            "hasTrackIds": len(track_ids) > 0,
         }
 
     def _rebuilt(self, old: dict[str, Any]) -> dict[str, Any]:
@@ -615,27 +1491,68 @@ class TrackController:
         return rebuilt
 
     def rebuild_geometry(self) -> dict[str, Any]:
-        """Reclasse les bouts (hors corrections manuelles) et redessine la map."""
+        """Reclasse / redessine. Si lap1+lap2 bruts sont présents, réapplique la sélection de candidats."""
         if not self.map or not self.map.get("segments"):
             raise RuntimeError("Aucune map à redessiner")
+        lap1 = self.map.get("lap1")
+        lap2 = self.map.get("lap2")
+        if isinstance(lap1, list) and isinstance(lap2, list) and len(lap1) >= _MIN_SEGMENTS:
+            # Préserver nom / corrections manuelles non : on repart des tours bruts (objectif anti-dégradation).
+            keep_name = self.map.get("name")
+            keep_saved = self.map.get("savedAt")
+            keep_start = self.map.get("startSegment", self.start_segment)
+            def _lap_load(src: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                rows = []
+                for i, s in enumerate(src):
+                    row = {
+                        "id": s.get("id", i),
+                        "left": float(s["left"]),
+                        "right": float(s["right"]),
+                        "turn": s.get("turn"),
+                        "maxSpeed": 700,
+                    }
+                    if s.get("trackId") is not None:
+                        row["trackId"] = s.get("trackId")
+                    if s.get("trackLocation") is not None:
+                        row["trackLocation"] = s.get("trackLocation")
+                    rows.append(row)
+                return rows
+
+            self._lap1 = _lap_load(lap1)
+            self._lap2 = _lap_load(lap2)
+            self._finalize_map()
+            if keep_name is not None:
+                self.map["name"] = keep_name
+            if keep_saved is not None:
+                self.map["savedAt"] = keep_saved
+            if isinstance(keep_start, int):
+                self.start_segment = keep_start
+                self.map["startSegment"] = keep_start
+            self._save_map()
+            self._emit({"type": "mapUpdated", "map": self.map})
+            return {"ok": True, "map": self.map}
         self.map = self._rebuilt(self.map)
         self._save_map()
         self._emit({"type": "mapUpdated", "map": self.map})
         return {"ok": True, "map": self.map}
 
     def set_segment_turn(self, index: int, turn: str | None) -> dict[str, Any]:
-        """Correction manuelle d'un bout : "straight" / "left" / "right", ou None = auto."""
+        """Correction manuelle : straight / left / right / intersection, ou None = auto."""
         if not self.map or not self.map.get("segments"):
             raise RuntimeError("Aucune map chargée")
-        if turn not in (None, "straight", "left", "right"):
-            raise ValueError("turn doit valoir straight, left, right ou auto")
+        if turn is not None and turn not in _MANUAL_TURN_TYPES:
+            raise ValueError("turn doit valoir straight, left, right, intersection ou auto")
         segs = self.map["segments"]
         seg = segs[int(index) % len(segs)]
         if turn is None:
             seg.pop("turnLocked", None)
+            seg.pop("intersectionWith", None)
         else:
             seg["turn"] = turn
             seg["turnLocked"] = True
+            seg["turnUncertain"] = False
+            if turn != "intersection":
+                seg.pop("intersectionWith", None)
         self.map = self._rebuilt(self.map)
         self._save_map()
         self._emit({"type": "mapUpdated", "map": self.map})
@@ -643,20 +1560,27 @@ class TrackController:
 
     def _progress_event(self, vehicle_id: str, sample: dict[str, Any], **extra: Any) -> dict[str, Any]:
         bout_id = int(sample.get("id", self.current_segment))
+        live = self._current_lap or self._lap1
+        preview = self._best_map if (self._best_map and self._laps_done >= 2) else (
+            self._map_from_raw(live, draft=True) if live else None
+        )
+        total_kept = sum(len(l) for l in self._laps) + len(self._current_lap)
         evt: dict[str, Any] = {
             "type": "mappingProgress",
             "vehicleId": vehicle_id,
-            "lap1Count": len(self._lap1),
-            "lap2Count": len(self._lap2),
+            "lap1Count": len(self._laps[0]) if self._laps else len(self._lap1),
+            "lap2Count": len(self._current_lap) if self._laps_done >= 1 else 0,
             "lapsDone": self._laps_done,
-            "lapsRequired": 2,
-            "lapLen": self._lap_len or len(self._lap1),
+            "lapsRequired": self._max_map_laps,
+            "lapsMin": _MIN_LAPS_BEFORE_STOP,
+            "lapLen": self._lap_len or len(live),
             "sample": sample,
             "segmentId": bout_id,
-            "preview": self._map_from_raw(self._lap1, draft=True) if self._lap1 else None,
+            "preview": preview,
             "currentSegment": bout_id,
             "kept": True,
-            "totalKept": len(self._lap1) + len(self._lap2),
+            "totalKept": total_kept,
+            "locUncertain": self._loc_uncertain,
         }
         evt.update(extra)
         return evt
@@ -687,21 +1611,37 @@ class TrackController:
         self.mapping = True
         self.mapping_vehicle = str(vehicle_id).strip()
         self._skip_first = True  # 1ʳᵉ mesure (souvent MQTT retenu) ignorée
+        self._mapping_started_at = time.time()
+        self._best_map = None
+        self._map_stable_streak = 0
         self._emit(
             {
                 "type": "mappingStarted",
                 "vehicleId": self.mapping_vehicle,
-                "lapsRequired": 2,
+                "lapsRequired": self._max_map_laps,
+                "lapsMin": _MIN_LAPS_BEFORE_STOP,
                 "partCount": self.part_count,
+                "mappingMaxSec": self._max_map_sec,
             }
         )
-        return {"ok": True, "vehicleId": self.mapping_vehicle, "partCount": self.part_count, "mapping": True}
+        return {
+            "ok": True,
+            "vehicleId": self.mapping_vehicle,
+            "partCount": self.part_count,
+            "mapping": True,
+            "lapsRequired": self._max_map_laps,
+        }
 
     def stop_mapping(self, finalize: bool = False) -> dict[str, Any]:
         self.mapping = False
         vid = self.mapping_vehicle
         self.mapping_vehicle = None
-        if finalize and len(self._lap1) >= _MIN_SEGMENTS:
+        has_data = len(self._laps) >= 1 or len(self._lap1) >= _MIN_SEGMENTS or len(self._current_lap) >= _MIN_SEGMENTS
+        if finalize and has_data:
+            if self._current_lap and len(self._current_lap) >= _MIN_SEGMENTS:
+                self._laps.append(list(self._current_lap))
+                self._current_lap = []
+                self._laps_done = len(self._laps)
             self._finalize_map()
             self._emit({"type": "mappingStopped", "vehicleId": vid, "map": self.map})
             return {"ok": True, "map": self.map}
@@ -712,10 +1652,16 @@ class TrackController:
         """Efface map active + mesures. La bibliothèque courses/ et last_course.txt restent."""
         self._lap1 = []
         self._lap2 = []
+        self._laps = []
+        self._current_lap = []
         self._laps_done = 0
         self._lap_len = 0
         self._skip_first = False
         self._last_comparisons = None
+        self._best_map = None
+        self._map_stable_streak = 0
+        self._tid_history = []
+        self._loc_uncertain = False
         self.map = None
         self.course_name = None
         self.start_segment = 0
@@ -913,15 +1859,30 @@ class TrackController:
 
     # ——— traits wheelDistance ———
 
-    def on_wheel_distance(self, vehicle_id: str, left: float, right: float, ts: Any = None) -> None:
+    def on_wheel_distance(
+        self,
+        vehicle_id: str,
+        left: float,
+        right: float,
+        ts: Any = None,
+        track: dict[str, Any] | None = None,
+    ) -> None:
         vid_u = str(vehicle_id).upper()
-        sample = {
+        sample: dict[str, Any] = {
             "left": float(left),
             "right": float(right),
             "turn": classify_turn(left, right),
             "length": segment_length(left, right),
             "ts": ts or time.time(),
         }
+        if isinstance(track, dict):
+            if track.get("trackId") is not None:
+                sample["trackId"] = track.get("trackId")
+            if track.get("trackLocation") is not None:
+                sample["trackLocation"] = track.get("trackLocation")
+            if track.get("direction") is not None:
+                sample["trackDirection"] = track.get("direction")
+        sample = apply_track_id_hints(sample)
         self._emit(
             {
                 "type": "wheelDistance",
@@ -930,6 +1891,8 @@ class TrackController:
                 "right": sample["right"],
                 "turn": sample["turn"],
                 "length": sample["length"],
+                "trackId": sample.get("trackId"),
+                "pieceKind": sample.get("pieceKind"),
             }
         )
 
@@ -952,6 +1915,27 @@ class TrackController:
         }
         self._emit({"type": "latencyResult", "result": self.latency_result})
 
+    def _rotate_to_start_line(self, lap: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Place la ligne START en index 0 sans tronquer (longueurs différentes autorisées)."""
+        if not lap:
+            return []
+        starts = [i for i, s in enumerate(lap) if is_start_line(s)]
+        if not starts:
+            return [{**s, "id": i} for i, s in enumerate(lap)]
+        k = starts[0]
+        rotated = lap[k:] + lap[:k]
+        return [{**s, "id": i} for i, s in enumerate(rotated)]
+
+    def _push_tid_history(self, sample: dict[str, Any]) -> None:
+        try:
+            tid = int(sample["trackId"]) if sample.get("trackId") is not None else None
+        except (TypeError, ValueError):
+            tid = None
+        if tid and tid != 0:
+            self._tid_history.append(tid)
+            if len(self._tid_history) > 12:
+                self._tid_history = self._tid_history[-12:]
+
     def _on_mapping_trait(self, vehicle_id: str, sample: dict[str, Any]) -> None:
         # 1ʳᵉ mesure ignorée (souvent MQTT retenu) — une seule fois
         if self._skip_first:
@@ -959,98 +1943,200 @@ class TrackController:
             self._emit({"type": "mappingSkippedFirst", "vehicleId": vehicle_id})
             return
 
+        # Durée max configurable
+        if self._mapping_started_at and (time.time() - self._mapping_started_at) >= self._max_map_sec:
+            if self._current_lap and len(self._current_lap) >= _MIN_SEGMENTS:
+                self._close_current_lap(vehicle_id, reason="timeout")
+            self._complete_mapping(vehicle_id, reason="timeout")
+            return
+
         sample["maxSpeed"] = 700
+        self._push_tid_history(sample)
         n_parts = int(self.part_count) if self.part_count else 0
 
-        # ——— Tour 2 : exactement n mesures, puis fin ———
-        if self._laps_done >= 1 and self._lap_len > 0:
-            if len(self._lap2) < self._lap_len:
-                self._record_lap2(vehicle_id, sample)
+        # Premier tour encore géré via _lap1 pour compat UI ; miroir dans _current_lap.
+        if self._laps_done == 0:
+            if n_parts and len(self._lap1) >= n_parts:
+                self._close_current_lap(vehicle_id, reason="part_count")
+                self._append_to_current_lap(vehicle_id, sample)
+                return
+
+            sample["id"] = len(self._lap1)
+            self._lap1.append(dict(sample))
+            self._current_lap = list(self._lap1)
+            self.current_segment = sample["id"]
+            self._emit(self._progress_event(vehicle_id, sample, targetTotal=None))
+            if n_parts and len(self._lap1) >= n_parts:
+                self._close_current_lap(vehicle_id, reason="part_count")
+            elif not n_parts:
+                starts = [i for i, s in enumerate(self._lap1) if is_start_line(s)]
+                if len(starts) >= 2 and len(self._lap1) - starts[0] - 1 >= _MIN_SEGMENTS:
+                    self._lap1 = [
+                        {**s, "id": i} for i, s in enumerate(self._lap1[starts[0] + 1 :])
+                    ]
+                    self._current_lap = list(self._lap1)
+                    self.part_count = len(self._lap1)
+                    self._close_current_lap(vehicle_id, reason="start_line")
+                elif len(self._lap1) >= _MAX_PARTS:
+                    self._close_current_lap(vehicle_id, reason="max_parts")
             return
 
-        # ——— Tour 1 ———
-        # partCount connu : exactement n bouts puis tour 2 (le cas « déjà n bouts » ne survient
-        # que si partCount a été baissé pendant le mapping).
-        if n_parts and len(self._lap1) >= n_parts:
-            self._close_lap1(vehicle_id)
-            self._record_lap2(vehicle_id, sample, lapClosed=True)
-            return
+        # Tours suivants : fermeture à la ligne START (N peut différer) ou partCount fixe.
+        self._append_to_current_lap(vehicle_id, sample)
 
-        sample["id"] = len(self._lap1)
-        self._lap1.append(dict(sample))
-        self.current_segment = sample["id"]
+    def _append_to_current_lap(self, vehicle_id: str, sample: dict[str, Any], **extra: Any) -> None:
+        bout_id = len(self._current_lap)
+        sample["id"] = bout_id
+        self._current_lap.append(dict(sample))
+        # Compat : remplir aussi _lap2 pour le 2ᵉ tour
+        if self._laps_done == 1:
+            self._lap2 = list(self._current_lap)
+        self.current_segment = bout_id
+        ref = self._laps[0][bout_id] if self._laps and bout_id < len(self._laps[0]) else None
         self._emit(
             self._progress_event(
                 vehicle_id,
                 sample,
-                targetTotal=(n_parts * 2) if n_parts else None,
+                matched=samples_match(sample, ref) if ref else None,
+                confidence=sample_confidence(sample, ref) if ref else None,
+                expected={"left": ref["left"], "right": ref["right"]} if ref else None,
+                **extra,
             )
         )
-        if n_parts and len(self._lap1) >= n_parts:
-            self._close_lap1(vehicle_id)
-        elif not n_parts:
-            # Auto : tour complet au 2e passage sur la ligne de départ. Le tour 1 est recadré
-            # pour commencer juste après la ligne (bout 0) et finir sur la ligne.
-            starts = [i for i, s in enumerate(self._lap1) if is_start_line(s)]
-            if len(starts) >= 2 and len(self._lap1) - starts[0] - 1 >= _MIN_SEGMENTS:
-                self._lap1 = [
-                    {**s, "id": i} for i, s in enumerate(self._lap1[starts[0] + 1:])
-                ]
-                self.part_count = len(self._lap1)
-                self._close_lap1(vehicle_id)
-            elif len(self._lap1) >= _MAX_PARTS:
-                self._close_lap1(vehicle_id)  # pas de ligne de départ vue : garde-fou
+        n_parts = int(self.part_count) if self.part_count else 0
+        should_close = False
+        reason = ""
+        if n_parts and len(self._current_lap) >= n_parts:
+            should_close, reason = True, "part_count"
+        elif not n_parts and is_start_line(sample) and len(self._current_lap) >= _MIN_SEGMENTS + 1:
+            # Tour fermé au passage START (inclus) — N libre pour détecter insert/delete.
+            should_close, reason = True, "start_line"
+        elif len(self._current_lap) >= _MAX_PARTS:
+            should_close, reason = True, "max_parts"
+        if should_close:
+            self._close_current_lap(vehicle_id, reason=reason)
 
-    def _close_lap1(self, vehicle_id: str) -> None:
-        self._laps_done = 1
-        self._lap_len = len(self._lap1)
+    def _close_current_lap(self, vehicle_id: str, *, reason: str = "") -> None:
+        lap = [{**s, "id": i} for i, s in enumerate(self._current_lap)]
+        if len(lap) < _MIN_SEGMENTS:
+            return
+        self._laps.append(lap)
+        self._laps_done = len(self._laps)
+        if self._laps_done == 1:
+            self._lap1 = list(lap)
+            self._lap_len = len(lap)
+            if not self.part_count:
+                self.part_count = len(lap)
+        elif self._laps_done == 2:
+            self._lap2 = list(lap)
+        self._current_lap = []
         self._emit(
             {
                 "type": "mappingLapClosed",
                 "vehicleId": vehicle_id,
-                "lap": 1,
-                "lapLen": self._lap_len,
-                "targetTotal": self._lap_len * 2,
+                "lap": self._laps_done,
+                "lapLen": len(lap),
+                "reason": reason,
+                "lapsDone": self._laps_done,
+                "lapsRequired": self._max_map_laps,
             }
         )
+        # Après chaque tour fermé : évaluer la géométrie (stop possible dès le 1er).
+        if self._laps_done >= _MIN_LAPS_BEFORE_STOP:
+            self._rebuild_progressive_preview(vehicle_id)
+            if self._should_stop_adaptive():
+                reason = "closed_on_start" if self._map_good_enough(self._best_map) else "stable_or_max"
+                self._complete_mapping(vehicle_id, reason=reason)
 
-    def _record_lap2(self, vehicle_id: str, sample: dict[str, Any], **extra: Any) -> None:
-        """Enregistre un bout du tour 2 et le compare au même bout du tour 1."""
-        bout_id = len(self._lap2)
-        sample["id"] = bout_id
-        expected = self._lap1[bout_id]
-        self._lap2.append(dict(sample))
-        self.current_segment = bout_id
-        self._emit(
-            self._progress_event(
-                vehicle_id,
-                sample,
-                matched=samples_match(sample, expected),
-                confidence=sample_confidence(sample, expected),
-                expected={"left": expected["left"], "right": expected["right"]},
-                targetTotal=self._lap_len * 2,
-                **extra,
-            )
+    def _map_good_enough(self, amap: dict[str, Any] | None) -> bool:
+        """Vrai si le tracé se referme sur le bout de départ (pas au milieu d'un segment).
+
+        Critère : boucle de virages cohérente + écart fin→début et cap sous seuils
+        + ligne START détectée. Un croisement faux tomberait en général au milieu
+        d'un segment (grand gap / mauvais cap), pas sur le bout départ.
+        """
+        if not amap:
+            return False
+        val = amap.get("validation") or {}
+        if val.get("geometricOk"):
+            return True
+        ol = amap.get("openLoop") or {}
+        ts = amap.get("turnSummary") or val.get("turnSummary") or {}
+        gap = float(ol.get("gapCm") if ol.get("gapCm") is not None else val.get("gapCm") or 1e9)
+        heading = float(
+            ol.get("headingErrorDeg")
+            if ol.get("headingErrorDeg") is not None
+            else val.get("headingErrorDeg")
+            or 1e9
         )
-        if len(self._lap2) >= self._lap_len:
-            self._complete_mapping(vehicle_id)
+        starts = val.get("startLineIndexes") or [
+            i for i, s in enumerate(amap.get("segments") or []) if s.get("startLine")
+        ]
+        return bool(ts.get("closed")) and gap <= _LOOP_GAP_WARN_CM and heading <= _LOOP_HEADING_WARN_DEG and bool(starts)
+
+    def _should_stop_adaptive(self) -> bool:
+        if self._laps_done >= self._max_map_laps:
+            return True
+        if self._laps_done < _MIN_LAPS_BEFORE_STOP or not self._best_map:
+            return False
+        # Règle principale : tour complété + retour sur le bout de départ → stop
+        # (y compris après le 1er tour). Pas besoin d'attendre une fusion multi-tours.
+        if self._map_good_enough(self._best_map):
+            return True
+        # Carte encore mauvaise : continuer ; stop sur plateau seulement après ≥2 tours.
+        if self._laps_done >= 2 and self._map_stable_streak >= _STOP_PLATEAU_STREAK:
+            conflicts = int((self._last_comparisons or {}).get("turnConflicts") or 0)
+            if conflicts <= _STOP_MAX_CONFLICTS + 1:
+                return True
+        return False
+
+    def _rebuild_progressive_preview(self, vehicle_id: str) -> None:
+        """Recalcule la carte après un tour ; conserve la meilleure."""
+        prev_best = self._best_map
+        prev_score = _candidate_geometry_score(prev_best) if prev_best else None
+        self._finalize_map(persist=False)
+        if self.map:
+            new_score = _candidate_geometry_score(self.map)
+            if prev_best is None or new_score <= (prev_score or new_score):
+                improved = prev_best is not None and new_score < prev_score  # type: ignore[operator]
+                self._best_map = self.map
+                self._map_stable_streak = 0 if (prev_best is None or improved) else self._map_stable_streak + 1
+            else:
+                # Nouveau tour moins bon : on garde l'ancienne best.
+                self._best_map = prev_best
+                self._map_stable_streak += 1
+            self._emit(
+                {
+                    "type": "mappingProgress",
+                    "vehicleId": vehicle_id,
+                    "lapsDone": self._laps_done,
+                    "lapsRequired": self._max_map_laps,
+                    "preview": self._best_map,
+                    "comparisons": self._last_comparisons,
+                    "mapDraft": True,
+                    "stableStreak": self._map_stable_streak,
+                }
+            )
 
     def _on_race_trait(self, vehicle_id: str, sample: dict[str, Any]) -> None:
         segs = self.map["segments"] if self.map else []
         if not segs:
             return
         n = len(segs)
-        # La mesure correspond au bout qu'on vient de parcourir (= current)
-        finished_idx = self.current_segment % n
-        # Recalage : le trait de la ligne de départ est unique → position certaine une fois par tour
-        start_line = self.map.get("startLineIndex")
-        resynced = False
-        if start_line is not None and is_start_line(sample) and finished_idx != start_line:
-            finished_idx = int(start_line) % n
-            resynced = True
+        self._push_tid_history(sample)
+        last_finished = (self.current_segment - 1) % n if n else None
+        loc = localize_on_map(
+            sample,
+            segs,
+            last_finished=last_finished,
+            history_tids=list(self._tid_history),
+            is_start_line=is_start_line,
+            race_match_ratio=_RACE_MATCH_RATIO,
+        )
+        finished_idx = int(loc["finished"]) % n
+        self._loc_uncertain = bool(loc.get("uncertain"))
         expected = segs[finished_idx]
         matched = samples_match(sample, expected, ratio=_RACE_MATCH_RATIO)
-        # Même si un peu bruité (jusqu'à ~1.3), on avance au bout suivant
         self.current_segment = (finished_idx + 1) % n
         plan = self.race_speed_plan(self.current_segment)
         nxt = segs[self.current_segment]
@@ -1066,60 +2152,184 @@ class TrackController:
                 "plan": plan,
                 "turn": nxt.get("turn"),
                 "matched": matched,
-                "resynced": resynced,
+                "resynced": bool(loc.get("resynced")),
+                "locUncertain": self._loc_uncertain,
+                "locMethod": loc.get("method"),
+                "locHypotheses": loc.get("hypotheses"),
                 "matchRatio": _RACE_MATCH_RATIO,
-                "sample": {"left": sample["left"], "right": sample["right"]},
-                "expected": {"left": expected.get("left"), "right": expected.get("right")},
+                "sample": {
+                    "left": sample["left"],
+                    "right": sample["right"],
+                    "trackId": sample.get("trackId"),
+                },
+                "expected": {
+                    "left": expected.get("left"),
+                    "right": expected.get("right"),
+                    "trackId": expected.get("trackId"),
+                },
                 **self._race_settings(),
             }
         )
 
-    def _complete_mapping(self, vehicle_id: str) -> None:
-        """Fin des 2 tours (n×2 mesures) : finalise la map et émet mappingComplete."""
-        self._laps_done = 2
+    def _complete_mapping(self, vehicle_id: str, *, reason: str = "complete") -> None:
+        """Fin du mapping adaptatif : finalise et émet mappingComplete."""
+        if self._current_lap and len(self._current_lap) >= _MIN_SEGMENTS:
+            self._laps.append([{**s, "id": i} for i, s in enumerate(self._current_lap)])
+            self._current_lap = []
+            self._laps_done = len(self._laps)
         self.mapping = False
         completed_vid = self.mapping_vehicle or vehicle_id
         self.mapping_vehicle = None
-        self._finalize_map()
+        self._finalize_map(persist=True)
+        if self._best_map and self.map:
+            # Préserver la meilleure reconstruction si le dernier rebuild est moins bon.
+            if _candidate_geometry_score(self._best_map) < _candidate_geometry_score(self.map):
+                self.map = self._best_map
+                self._save_map()
+        total = sum(len(l) for l in self._laps)
         self._emit(
             {
                 "type": "mappingComplete",
                 "vehicleId": completed_vid,
                 "map": self.map,
-                "lapsDone": 2,
+                "lapsDone": self._laps_done,
                 "lapLen": self._lap_len,
-                "totalKept": len(self._lap1) + len(self._lap2),
-                "targetTotal": (self._lap_len * 2) if self._lap_len else None,
+                "totalKept": total,
+                "reason": reason,
                 "comparisons": self._last_comparisons,
             }
         )
 
-    def _finalize_map(self) -> None:
-        """Fusionne tour1+tour2 (moyenne), numérote les bouts, calcule la confiance."""
-        if not self._lap1:
+    def _finalize_map(self, *, persist: bool = True) -> None:
+        """Consensus multi-tours (alignement pondéré) + candidats individuels ; retient le plus valide."""
+        laps_src = list(self._laps)
+        if not laps_src:
+            if self._lap1:
+                laps_src = [self._lap1] + ([self._lap2] if self._lap2 else [])
+            else:
+                return
+        laps = [self._rotate_to_start_line(lap) for lap in laps_src if lap]
+        if not laps:
             return
-        if not self.part_count:
-            self.part_count = len(self._lap1)
-        merged, comparisons = merge_lap_samples(self._lap1, self._lap2)
+        self._lap1 = laps[0]
+        self._lap2 = laps[1] if len(laps) > 1 else []
+        self._lap_len = len(laps[0])
+        self.part_count = len(laps[0])
+
+        merge_kwargs = dict(
+            classify_turn_detail=classify_turn_detail,
+            segment_length=segment_length,
+            is_start_line=is_start_line,
+            apply_track_id_hints=apply_track_id_hints,
+            turn_types=_TURN_TYPES,
+        )
+        if len(laps) == 1:
+            merged = _lap_to_raw(laps[0])
+            comparisons: dict[str, Any] = {"segmentCount": len(merged), "method": "single_lap"}
+        elif len(laps) == 2:
+            merged, comparisons = merge_aligned_pair(laps[0], laps[1], **merge_kwargs)
+        else:
+            merged, comparisons = build_consensus_from_laps(laps, **merge_kwargs)
+        comparisons["lapCount"] = len(laps)
+        comparisons["matchRatio"] = _MATCH_RATIO
+        comparisons["matchRatioMeaning"] = _MATCH_RATIO_MEANING
         self._last_comparisons = comparisons
-        # Géométrie depuis les mesures fusionnées
-        self.map = self._map_from_raw(merged, draft=False)
-        # Réinjecter métadonnées de comparaison / numéros sur les segments géométrie
-        for seg, src in zip(self.map.get("segments") or [], merged):
-            for key in ("lap1", "lap2", "matched", "confidence"):
-                seg[key] = src.get(key)
+
+        map_laps = {
+            f"lap{i+1}": self._map_from_raw(_lap_to_raw(lap), draft=False)
+            for i, lap in enumerate(laps[:3])  # briefs des 3 premiers tours
+        }
+        map_fusion = self._map_from_raw(merged, draft=False)
+        for seg, src in zip(map_fusion.get("segments") or [], merged):
+            for key in (
+                "lap1", "lap2", "matched", "confidence", "turnConflict", "mergeMode",
+                "onlyIn", "gap", "observations", "uid",
+            ):
+                if key in src:
+                    seg[key] = src.get(key)
+
+        candidates: dict[str, dict[str, Any] | None] = {"fusion": map_fusion, **map_laps}
+        # Alias historiques
+        if "lap1" in map_laps:
+            candidates["lap1"] = map_laps["lap1"]
+        if "lap2" in map_laps:
+            candidates["lap2"] = map_laps["lap2"]
+        best_name, best_map = select_best_candidate_map(candidates)
+        _attach_concordance(best_map, merged if len(merged) == len(best_map.get("segments") or []) else [])
+
+        briefs = {name: _candidate_brief(amap, name) for name, amap in candidates.items()}
+        geometric_ok = bool((best_map.get("validation") or {}).get("geometricOk"))
+        fusion_ok = bool((map_fusion.get("validation") or {}).get("geometricOk"))
+        degraded_by_fusion = best_name != "fusion" and not fusion_ok and geometric_ok
+
+        extra_warnings: list[str] = []
+        if comparisons.get("gapCount"):
+            extra_warnings.append(
+                f"Alignement : {comparisons.get('gapCount')} événement(s) présent(s) sur un seul tour "
+                f"(insert/delete) — non inventés"
+            )
+        if degraded_by_fusion:
+            extra_warnings.append(
+                f"Fusion géométriquement invalide — carte retenue : {best_name}"
+            )
+        if not geometric_ok:
+            extra_warnings.append(
+                "Aucune carte candidate géométriquement valide — correction manuelle recommandée "
+                "ou tours supplémentaires"
+            )
+
+        val = dict(best_map.get("validation") or {})
+        if extra_warnings:
+            val["warnings"] = list(val.get("warnings") or []) + extra_warnings
+            val["ok"] = False
+        best_map["validation"] = val
+        best_map["candidateSource"] = best_name
+        best_map["candidates"] = briefs
+        best_map["geometricValidity"] = {
+            "ok": geometric_ok,
+            "selected": best_name,
+            "gapCm": (best_map.get("openLoop") or {}).get("gapCm"),
+            "headingErrorDeg": (best_map.get("openLoop") or {}).get("headingErrorDeg"),
+            "fusionGeometricOk": fusion_ok,
+            "degradedByFusionAvoided": bool(degraded_by_fusion),
+        }
+        best_map["concordance"] = {
+            "ok": bool(comparisons.get("concordanceOk")),
+            "matchedCount": comparisons.get("matchedCount") or comparisons.get("matches"),
+            "segmentCount": comparisons.get("segmentCount") or comparisons.get("alignedLen"),
+            "meanConfidence": comparisons.get("meanConfidence"),
+            "turnConflicts": comparisons.get("turnConflicts") or comparisons.get("mismatches"),
+            "gapCount": comparisons.get("gapCount"),
+            "matchRatio": comparisons.get("matchRatio"),
+            "matchRatioMeaning": comparisons.get("matchRatioMeaning"),
+            "method": comparisons.get("method"),
+            "lapCount": len(laps),
+        }
 
         def lap_dump(lap: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            return [
-                {"id": s.get("id", i), "left": s["left"], "right": s["right"], "turn": s.get("turn")}
-                for i, s in enumerate(lap)
-            ]
+            rows = []
+            for i, s in enumerate(lap):
+                row = {
+                    "id": s.get("id", i),
+                    "left": s["left"],
+                    "right": s["right"],
+                    "turn": classify_turn(s["left"], s["right"]),
+                }
+                if s.get("trackId") is not None:
+                    row["trackId"] = s.get("trackId")
+                if s.get("trackLocation") is not None:
+                    row["trackLocation"] = s.get("trackLocation")
+                rows.append(row)
+            return rows
 
-        self.map["partCount"] = int(self.part_count)
-        self.map["loopClosed"] = True
-        self.map["comparisons"] = comparisons
-        self.map["lap1"] = lap_dump(self._lap1)
-        self.map["lap2"] = lap_dump(self._lap2)
-        self.start_segment = 0
-        self.current_segment = 0
-        self._save_map()
+        self.map = best_map
+        self.map["partCount"] = int(self.part_count or len(best_map.get("segments") or []))
+        self.map["comparisons"] = {**(self.map.get("comparisons") or {}), **comparisons}
+        self.map["lap1"] = lap_dump(laps[0])
+        self.map["lap2"] = lap_dump(laps[1]) if len(laps) > 1 else []
+        self.map["laps"] = [lap_dump(l) for l in laps]
+        starts = [i for i, s in enumerate(self.map.get("segments") or []) if s.get("startLine")]
+        self.start_segment = int(starts[0]) if starts else 0
+        self.current_segment = self.start_segment
+        if persist:
+            self._save_map()

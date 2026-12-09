@@ -1,0 +1,222 @@
+RAPPORT D'ANALYSE MAPPING — Test 7
+Hyperdrive Remote / Anki Overdrive
+Objectif : brief pour plan ChatGPT (événement manqué + idée de correction).
+
+==============================================================================
+1. MÉTADONNÉES CARTE SAUVEGARDÉE
+==============================================================================
+segmentCount: 16
+partCount: 16
+candidateSource: fusion
+hasTrackIds: True
+trackIdCount: 16
+turnSummary: {'rights': 6, 'lefts': 3, 'intersections': 0, 'netQuarters': 3, 'closed': False}
+openLoop: {'gapCm': 222.33, 'headingErrorDeg': 90.0, 'endXY': {'x': -47.94, 'y': -217.1}, 'startXY': {'x': 0.0, 'y': 0.0}}
+geometricValidity: {'ok': False, 'selected': 'fusion', 'gapCm': 222.33, 'headingErrorDeg': 90.0, 'fusionGeometricOk': False, 'degradedByFusionAvoided': False}
+concordance: {'ok': False, 'matchedCount': 13, 'segmentCount': 16, 'meanConfidence': 0.945, 'turnConflicts': 3, 'matchRatio': 1.1, 'matchRatioMeaning': 'Concordance L/R entre tours : max/min <= 1.1 ou |Δ| <= 3.0 cm (indépendant de la validité géométrique)'}
+intersections: {'count': 0, 'pairs': [], 'segmentIds': [], 'skippedReason': 'openGap', 'openGapCm': 222.33}
+lengthFlags: {'short': [], 'long': []}
+startPiece: {'found': True, 'lineIndex': 0, 'halfIndex': 15, 'group': 'start-0'}
+comparisons: {'segmentCount': 16, 'lap2Count': 16, 'matchedCount': 13, 'meanConfidence': 0.945, 'matchRatio': 1.1, 'matchRatioMeaning': 'Concordance L/R entre tours : max/min <= 1.1 ou |Δ| <= 3.0 cm (indépendant de la validité géométrique)', 'turnConflicts': 3, 'concordanceOk': False, 'alignment': {'aligned': True, 'method': 'start_line', 'lap1Start': 15, 'lap2Start': 14, 'shift1': 15, 'shift2': 14, 'trimmed': None}}
+validation.ok: False geometricOk: False
+  WARN: Segments non appariés entre les 2 tours : [2, 5, 8]
+  WARN: Classifications contradictoires tour1/tour2 : [2, 5, 8]
+  WARN: Boucle virages non standard : 6 D / 3 G (net 3 quarts, attendu ±4 ou 0)
+  WARN: Fermeture (avant déformation) : écart fin→début 222.3 cm (seuil 25.0)
+  WARN: Fermeture (avant déformation) : écart d'orientation 90.0° (seuil 25.0)
+  WARN: Aucune carte candidate géométriquement valide — correction manuelle recommandée
+
+==============================================================================
+2. SÉQUENCE FUSIONNÉE / CARTE RETENUE
+==============================================================================
+  #      L      R    len         turn   tid         kind flags
+  0   22.0   22.0   22.0     straight    33        start STARTLINE piece=start
+  1   55.0   55.0   55.0     straight    36     straight 
+  2   50.0   43.0   46.5        right    17        curve MISMATCH CONFLICT
+  3   50.0   44.0   47.0        right    20        curve 
+  4   50.0   43.5   46.8        right    18        curve 
+  5   49.0   43.0   46.0     straight    39     straight MISMATCH CONFLICT
+  6   54.0   54.5   54.2     straight    36     straight 
+  7   54.0   54.5   54.2     straight     0            — 
+  8   49.0   44.0   46.5        right    18        curve MISMATCH CONFLICT
+  9   50.0   43.0   46.5        right    18        curve 
+ 10   55.0   55.0   55.0     straight     0            — 
+ 11   37.0   43.0   40.0         left    20        curve 
+ 12   49.0   44.0   46.5        right    23        curve 
+ 13   38.0   43.0   40.5         left    17        curve 
+ 14   35.0   42.0   38.5         left    17        curve 
+ 15   32.0   33.0   32.5     straight    34        start piece=start
+
+==============================================================================
+3. TOUR 1 vs TOUR 2 (bruts) + reclass L/R
+==============================================================================
+len lap1=16 lap2=16 segments=16
+lap1 turns: R=6 L=3 S=7 seq=['straight', 'straight', 'right', 'right', 'right', 'straight', 'straight', 'straight', 'right', 'right', 'straight', 'left', 'right', 'left', 'left', 'straight']
+lap2 turns: R=5 L=3 S=8 seq=['straight', 'straight', 'straight', 'right', 'right', 'right', 'straight', 'straight', 'straight', 'right', 'straight', 'left', 'right', 'left', 'left', 'straight']
+
+--- index 0 ---
+  lap1 L/R=22.0/22.0 turn=straight tid=33 reclass=straight slip=0.000 |d|=0.0
+  lap2 L/R=22.0/22.0 turn=straight tid=33 reclass=straight slip=0.000 |d|=0.0
+  map  L/R=22.0/22.0 turn=straight tid=33 kind=start len=22.0
+--- index 1 ---
+  lap1 L/R=55.0/55.0 turn=straight tid=36 reclass=straight slip=0.000 |d|=0.0
+  lap2 L/R=55.0/55.0 turn=straight tid=36 reclass=straight slip=0.000 |d|=0.0
+  map  L/R=55.0/55.0 turn=straight tid=36 kind=straight len=55.0
+--- index 2 ---
+  lap1 L/R=50.0/43.0 turn=right tid=17 reclass=right slip=0.150 |d|=7.0
+  lap2 L/R=55.0/55.0 turn=straight tid=36 reclass=straight slip=0.000 |d|=0.0
+  map  L/R=50.0/43.0 turn=right tid=17 kind=curve len=46.5
+--- index 3 ---
+  lap1 L/R=50.0/45.0 turn=right tid=20 reclass=right slip=0.105 |d|=5.0
+  lap2 L/R=50.0/43.0 turn=right tid=17 reclass=right slip=0.150 |d|=7.0
+  map  L/R=50.0/44.0 turn=right tid=20 kind=curve len=47.0
+--- index 4 ---
+  lap1 L/R=50.0/43.0 turn=right tid=18 reclass=right slip=0.150 |d|=7.0
+  lap2 L/R=50.0/44.0 turn=right tid=20 reclass=right slip=0.128 |d|=6.0
+  map  L/R=50.0/43.5 turn=right tid=18 kind=curve len=46.75
+--- index 5 ---
+  lap1 L/R=55.0/55.0 turn=straight tid=39 reclass=straight slip=0.000 |d|=0.0
+  lap2 L/R=49.0/43.0 turn=right tid=18 reclass=right slip=0.130 |d|=6.0
+  map  L/R=49.0/43.0 turn=straight tid=39 kind=straight len=46.0
+--- index 6 ---
+  lap1 L/R=53.0/54.0 turn=straight tid=36 reclass=straight slip=0.019 |d|=1.0
+  lap2 L/R=55.0/55.0 turn=straight tid=39 reclass=straight slip=0.000 |d|=0.0
+  map  L/R=54.0/54.5 turn=straight tid=36 kind=straight len=54.25
+--- index 7 ---
+  lap1 L/R=55.0/55.0 turn=straight tid=0 reclass=straight slip=0.000 |d|=0.0
+  lap2 L/R=53.0/54.0 turn=straight tid=36 reclass=straight slip=0.019 |d|=1.0
+  map  L/R=54.0/54.5 turn=straight tid=0 kind=None len=54.25
+--- index 8 ---
+  lap1 L/R=49.0/44.0 turn=right tid=18 reclass=right slip=0.107 |d|=5.0
+  lap2 L/R=55.0/55.0 turn=straight tid=0 reclass=straight slip=0.000 |d|=0.0
+  map  L/R=49.0/44.0 turn=right tid=18 kind=curve len=46.5
+--- index 9 ---
+  lap1 L/R=50.0/43.0 turn=right tid=18 reclass=right slip=0.150 |d|=7.0
+  lap2 L/R=50.0/43.0 turn=right tid=18 reclass=right slip=0.150 |d|=7.0
+  map  L/R=50.0/43.0 turn=right tid=18 kind=curve len=46.5
+--- index 10 ---
+  lap1 L/R=55.0/55.0 turn=straight tid=0 reclass=straight slip=0.000 |d|=0.0
+  lap2 L/R=55.0/55.0 turn=straight tid=0 reclass=straight slip=0.000 |d|=0.0
+  map  L/R=55.0/55.0 turn=straight tid=0 kind=None len=55.0
+--- index 11 ---
+  lap1 L/R=37.0/43.0 turn=left tid=20 reclass=left slip=0.150 |d|=6.0
+  lap2 L/R=37.0/43.0 turn=left tid=20 reclass=left slip=0.150 |d|=6.0
+  map  L/R=37.0/43.0 turn=left tid=20 kind=curve len=40.0
+--- index 12 ---
+  lap1 L/R=49.0/44.0 turn=right tid=23 reclass=right slip=0.107 |d|=5.0
+  lap2 L/R=49.0/44.0 turn=right tid=23 reclass=right slip=0.107 |d|=5.0
+  map  L/R=49.0/44.0 turn=right tid=23 kind=curve len=46.5
+--- index 13 ---
+  lap1 L/R=38.0/43.0 turn=left tid=17 reclass=left slip=0.123 |d|=5.0
+  lap2 L/R=38.0/43.0 turn=left tid=17 reclass=left slip=0.123 |d|=5.0
+  map  L/R=38.0/43.0 turn=left tid=17 kind=curve len=40.5
+--- index 14 ---
+  lap1 L/R=35.0/42.0 turn=left tid=17 reclass=left slip=0.182 |d|=7.0
+  lap2 L/R=35.0/42.0 turn=left tid=17 reclass=left slip=0.182 |d|=7.0
+  map  L/R=35.0/42.0 turn=left tid=17 kind=curve len=38.5
+--- index 15 ---
+  lap1 L/R=32.0/33.0 turn=straight tid=34 reclass=straight slip=0.031 |d|=1.0
+  lap2 L/R=32.0/33.0 turn=straight tid=34 reclass=straight slip=0.031 |d|=1.0
+  map  L/R=32.0/33.0 turn=straight tid=34 kind=start len=32.5
+
+==============================================================================
+4. HISTOGRAMME LONGUEURS (carte retenue)
+==============================================================================
+#00 #######.................................   22.0 cm [straight] << START line
+#01 ##################......................   55.0 cm [straight]
+#02 ################........................   46.5 cm [right]
+#03 ################........................   47.0 cm [right]
+#04 ################........................   46.8 cm [right]
+#05 ###############.........................   46.0 cm [straight]
+#06 ##################......................   54.2 cm [straight]
+#07 ##################......................   54.2 cm [straight]
+#08 ################........................   46.5 cm [right]
+#09 ################........................   46.5 cm [right]
+#10 ##################......................   55.0 cm [straight]
+#11 #############...........................   40.0 cm [left]
+#12 ################........................   46.5 cm [right]
+#13 ##############..........................   40.5 cm [left]
+#14 #############...........................   38.5 cm [left]
+#15 ###########.............................   32.5 cm [straight] << START half
+
+==============================================================================
+5. TRACK IDs — couverture
+==============================================================================
+trackIds sur segments: [33, 36, 17, 20, 18, 39, 36, 0, 18, 18, 0, 20, 23, 17, 17, 34]
+présents: 16/16
+lap1 trackIds: [33, 36, 17, 20, 18, 39, 36, 0, 18, 18, 0, 20, 23, 17, 17, 34]
+lap2 trackIds: [33, 36, 36, 17, 20, 18, 39, 36, 0, 18, 0, 20, 23, 17, 17, 34]
+
+==============================================================================
+6. REBUILD CANDIDATS (algo actuel)
+==============================================================================
+candidateSource: fusion
+candidates: {'lap1': {'source': 'lap1', 'available': True, 'segmentCount': 16, 'turnSummary': {'rights': 6, 'lefts': 3, 'intersections': 0, 'netQuarters': 3, 'closed': False}, 'gapCm': 224.44, 'headingErrorDeg': 90.0, 'geometricOk': False, 'intersections': 0, 'validationOk': False}, 'lap2': {'source': 'lap2', 'available': True, 'segmentCount': 16, 'turnSummary': {'rights': 5, 'lefts': 3, 'intersections': 0, 'netQuarters': 2, 'closed': False}, 'gapCm': 346.8, 'headingErrorDeg': 180.0, 'geometricOk': False, 'intersections': 0, 'validationOk': False}, 'fusion': {'source': 'fusion', 'available': True, 'segmentCount': 16, 'turnSummary': {'rights': 6, 'lefts': 3, 'intersections': 0, 'netQuarters': 3, 'closed': False}, 'gapCm': 222.33, 'headingErrorDeg': 90.0, 'geometricOk': False, 'intersections': 0, 'validationOk': False}}
+geometricValidity: {'ok': False, 'selected': 'fusion', 'gapCm': 222.33, 'headingErrorDeg': 90.0, 'fusionGeometricOk': False, 'degradedByFusionAvoided': False}
+concordance: {'ok': False, 'matchedCount': 13, 'segmentCount': 16, 'meanConfidence': 0.945, 'turnConflicts': 3, 'matchRatio': 1.1, 'matchRatioMeaning': 'Concordance L/R entre tours : max/min <= 1.1 ou |Δ| <= 3.0 cm (indépendant de la validité géométrique)'}
+turnSummary: {'rights': 6, 'lefts': 3, 'intersections': 0, 'netQuarters': 3, 'closed': False}
+openLoop: {'gapCm': 222.33, 'headingErrorDeg': 90.0, 'endXY': {'x': -47.94, 'y': -217.1}, 'startXY': {'x': 0.0, 'y': 0.0}}
+intersections: {'count': 0, 'pairs': [], 'segmentIds': [], 'skippedReason': 'openGap', 'openGapCm': 222.33}
+  WARN: Segments non appariés entre les 2 tours : [2, 5, 8]
+  WARN: Classifications contradictoires tour1/tour2 : [2, 5, 8]
+  WARN: Boucle virages non standard : 6 D / 3 G (net 3 quarts, attendu ±4 ou 0)
+  WARN: Fermeture (avant déformation) : écart fin→début 222.3 cm (seuil 25.0)
+  WARN: Fermeture (avant déformation) : écart d'orientation 90.0° (seuil 25.0)
+  WARN: Aucune carte candidate géométriquement valide — correction manuelle recommandée
+
+==============================================================================
+7. TRACÉS ASCII
+==============================================================================
+--- pathOpen (affichage défaut) S=start E=end ---
+                                        S               
+                                        *               
+                                        *               
+                                        *               
+    ***********************************************     
+ ***                                    *          ***  
+*                                       *             * 
+*                                       *             **
+*                                       **            * 
+ ****                                    ****     ****  
+     **********************                  *****      
+                           **                           
+                            **                          
+                             *                          
+                             ***                        
+                               *********                
+                                        ***             
+                                           *            
+                                           *            
+                                          **            
+                                     *****              
+                           E*********                   
+Écart fermeture ouverte: 222.3 cm
+
+==============================================================================
+8. DIAGNOSTIC — OÙ EST LA MESURE MANQUANTE ?
+==============================================================================
+Observation UI (screenshot) : boucle droite (1→2→3→4→5) + longue barre (6–7) + U-turn gauche (8–9) + S haut (11–15) ; trait rouge fin→début = gap ouvert.
+Hypothèse principale : un événement wheelDistance n'a pas été publié (ou a été avalé) sur AU MOINS un tour — souvent aux croisements / START / virages serrés.
+Aucun segment >70 cm : le trait manqué n'a PAS fusionné deux longueurs visiblement (les deux tours ont probablement le MÊME N incomplet, ou le manque est un virage classé droit de longueur 'normale').
+Topologie: 6D / 3G net=3 closed=False (attendu ±4 ou 0).
+Il manque environ 1 quart(s) de tour en classification, OU un croisement/événement non compté.
+
+==============================================================================
+9. IDÉE FORTE (proposition pour le plan — pas encore codée)
+==============================================================================
+IDÉE : « détection de trou par cohérence trackID + longueur canonique », sans inventer de géométrie fantôme :
+  A) Si deux trackID successifs sont incompatibles avec une transition physique (ex. on saute une pièce attendue dans la séquence de types), FLAG.
+  B) Plus simple et robuste SANS dépendre d'une séquence unique : si |longueur mesurée - longueur canonique du kind| est grande (ex. droit mesuré ~100 cm alors que canonique 56), proposer UN trou « 1 événement manqué ici » dans validation — correction manuelle (insérer un bout placeholder verrouillé) plutôt qu'auto-invention silencieuse.
+  C) Pendant le mapping live : si E/track change de trackID SANS wheelDistance entre deux IDs distincts non-adjacents logiquement, logger un « transition manquante ».
+  D) Comparer N événements tour1 vs tour2 : si N identique mais netQuarters faux, le trou est structurel (même oubli deux fois) — seul remède = remapper plus lent ou utiliser trackID pour scinder un segment trop long.
+Priorité recommandée pour le prochain plan : (C) détection live track sans trait + (B) flag longueur vs canonique kind, puis UI « scinder ce bout » manuelle.
+
+==============================================================================
+10. CONTRAINTES À RESPECTER DANS LE PLAN
+==============================================================================
+- Ne pas inventer automatiquement des pièces sans validation utilisateur.
+- Ne pas casser MQTT / courses / architecture.
+- Conserver tours bruts + compatibilité anciennes maps sans trackId.
+- Pas de hardcode de la séquence Test 7.
+
+FIN DU RAPPORT

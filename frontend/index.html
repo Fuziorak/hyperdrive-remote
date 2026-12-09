@@ -3,10 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hyperdrive Remote</title>
+  <meta name="theme-color" content="#090E17" />
+  <title>Hyperdrive · Race Control</title>
+  <!-- Polices Google (chargement non bloquant) ; fallbacks locaux dans styles.css si le lab est hors ligne -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" media="print" onload="this.media='all'"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Rajdhani:wght@500;600;700&display=swap" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body class="theme-dark">
+<body class="theme-dark" data-race-state="idle">
   <div class="app-bg" aria-hidden="true"></div>
 
   <header class="topbar">
@@ -14,16 +20,16 @@
       <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
         <path fill="currentColor" d="M3 12h3l2-6h8l2 6h3v2h-2.2l-.8 4H6l-.8-4H3v-2zm5.4 0h7.2l-1-3H9.4l-1 3z"/>
       </svg>
-      <div>
-        <p class="brand-kicker">UNIFR Robotics</p>
+      <div class="brand-text">
         <h1>Hyperdrive</h1>
+        <p class="brand-kicker">UNIFR Robotics · Race Control</p>
       </div>
     </div>
 
     <nav class="view-nav" aria-label="Vues">
-      <button type="button" class="nav-btn is-active" data-view="pilot">Pilotage</button>
-      <button type="button" class="nav-btn" data-view="race">Course</button>
-      <button type="button" class="nav-btn" data-view="config">Config</button>
+      <button type="button" class="nav-btn is-active" data-view="pilot"><span>Pilotage</span></button>
+      <button type="button" class="nav-btn" data-view="race"><span>Course</span></button>
+      <button type="button" class="nav-btn" data-view="config"><span>Config</span></button>
     </nav>
 
     <div class="top-status">
@@ -35,13 +41,16 @@
       <div class="status-chip muted" id="fleetCountChip">
         <span id="fleetCountLabel">0 détectés · 0 conn.</span>
       </div>
+      <div class="status-chip muted" id="headerLatency" title="Latence wheelDistance (test dans Circuit)">
+        Latence <strong id="headerLatencyValue">—</strong>
+      </div>
       <div class="status-chip muted" id="kbFocusChip">
         Clavier <strong id="kbFocusLabel">A</strong>
       </div>
       <div class="status-chip muted" id="callerPill">
         ID <code id="callerIdLabel">—</code>
       </div>
-      <button id="btnRacePanic" class="btn danger" type="button" title="Arrêt d’urgence A+B">STOP ALL</button>
+      <button id="btnRacePanic" class="btn danger btn-stop-all" type="button" title="Arrêt d’urgence A+B">STOP ALL</button>
     </div>
   </header>
 
@@ -49,455 +58,666 @@
   <div id="toast" class="toast" hidden></div>
 
   <main class="workspace">
-    <!-- ========== PILOTAGE ========== -->
-    <section class="view view-pilot is-active" data-view-panel="pilot" id="viewPilot">
-      <div class="drive-column" id="driveColumn">
-        <!-- Cockpit A -->
-        <article class="cockpit panel" data-slot="A" id="cockpitA">
-          <header class="cockpit-head">
-            <div>
-              <p class="slot-tag">Piste A</p>
-              <h2 class="cockpit-title">Libre</h2>
-              <p class="cockpit-id">Aucun véhicule</p>
-            </div>
-            <div class="cockpit-badges">
-              <span class="mode-badge" data-mode="idle">Manuel</span>
-              <span class="conn-badge" data-conn="off">Hors ligne</span>
-            </div>
-            <div class="btn-row tight">
-              <button class="btn primary btn-connect" type="button">Connecter</button>
-              <button class="btn ghost btn-disconnect" type="button">Off</button>
-              <button class="btn danger btn-panic" type="button">STOP</button>
-            </div>
-          </header>
-
-          <div class="conflict-banner" hidden>
-            <strong>Commande externe contradictoire</strong>
-            <span class="conflict-detail">—</span>
-          </div>
-
-          <div class="telemetry">
-            <div class="metric"><span>Batterie</span><strong class="t-battery">—</strong></div>
-            <div class="metric"><span>RSSI</span><strong class="t-rssi">—</strong></div>
-            <div class="metric"><span>Piste</span><strong class="t-track">—</strong></div>
-            <div class="metric"><span>Statut</span><strong class="t-status">—</strong></div>
-            <div class="metric"><span>Mesurée</span><strong class="t-speed">—</strong></div>
-            <div class="metric"><span>L/R</span><strong class="t-wheels">—</strong></div>
-          </div>
-
-          <div class="control-grid">
-            <div class="ctrl-block speed-block">
-              <div class="ctrl-head">
-                <h3>Vitesse</h3>
-                <span class="cmd-hint">demandée <span class="t-cmd-speed">0</span> mm/s</span>
-              </div>
-              <div class="speed-readout"><output class="speed-value">0</output><span>mm/s</span></div>
-              <input class="speed-slider" type="range" min="-100" max="1000" value="0" step="10" />
-              <div class="btn-row tight speed-presets"></div>
-              <details class="advanced">
-                <summary>Accélération</summary>
-                <label class="inline">Accel <input class="accel-input" type="number" min="0" max="2500" value="1400" /></label>
-              </details>
-            </div>
-
-            <div class="ctrl-block">
-              <h3>Voie</h3>
-              <p class="hint-inline">Offset demandé (≠ position mesurée)</p>
-              <div class="slider-meta"><output class="lane-value">0</output><span>offset</span></div>
-              <input class="lane-slider" type="range" min="-68" max="68" value="0" step="1" />
-              <div class="btn-row tight">
-                <button class="btn secondary btn-lane" type="button">Changer voie</button>
-                <button class="btn ghost btn-lane-cancel" type="button">Annuler</button>
-              </div>
-            </div>
-
-            <div class="ctrl-block span-2">
-              <div class="ctrl-head">
-                <h3>Feux</h3>
-                <span class="light-active-label">effet : <strong class="t-light-preset">—</strong></span>
-              </div>
-              <div class="presets light-presets"></div>
-              <details class="advanced">
-                <summary>Feux avancés</summary>
-                <div class="lights-grid"></div>
-                <div class="btn-row" style="margin-top:0.5rem">
-                  <button class="btn accent btn-lights" type="button">Envoyer</button>
-                </div>
-              </details>
-            </div>
-
-            <div class="ctrl-block span-2 hold-block">
-              <div class="hold-bar">
-                <label class="hold-toggle">
-                  <input class="hold-toggle-input" type="checkbox" />
-                  <span>Hold actif — réaffirme vitesse (broker partagé)</span>
-                </label>
-                <div class="hold-meta">
-                  <span class="hold-hz-label">— Hz</span>
-                  <span class="hold-sent-label">0 envois</span>
-                  <span class="hold-last-label">dernier : —</span>
-                </div>
-              </div>
-              <details class="advanced">
-                <summary>Commandes secondaires</summary>
-                <div class="btn-row tight">
-                  <button class="btn accent btn-assert" type="button">Sync / Assert</button>
-                  <button class="btn ghost btn-clear-slot" type="button">Retirer slot</button>
-                  <button class="btn ghost btn-kb-focus" type="button">Focus clavier</button>
-                </div>
-              </details>
-            </div>
-          </div>
-        </article>
-
-        <!-- Cockpit B (même structure) -->
-        <article class="cockpit panel cockpit-b" data-slot="B" id="cockpitB">
-          <header class="cockpit-head">
-            <div>
-              <p class="slot-tag slot-b">Piste B</p>
-              <h2 class="cockpit-title">Libre</h2>
-              <p class="cockpit-id">Aucun véhicule</p>
-            </div>
-            <div class="cockpit-badges">
-              <span class="mode-badge" data-mode="idle">Manuel</span>
-              <span class="conn-badge" data-conn="off">Hors ligne</span>
-            </div>
-            <div class="btn-row tight">
-              <button class="btn primary btn-connect" type="button">Connecter</button>
-              <button class="btn ghost btn-disconnect" type="button">Off</button>
-              <button class="btn danger btn-panic" type="button">STOP</button>
-            </div>
-          </header>
-          <div class="conflict-banner" hidden>
-            <strong>Commande externe contradictoire</strong>
-            <span class="conflict-detail">—</span>
-          </div>
-          <div class="telemetry">
-            <div class="metric"><span>Batterie</span><strong class="t-battery">—</strong></div>
-            <div class="metric"><span>RSSI</span><strong class="t-rssi">—</strong></div>
-            <div class="metric"><span>Piste</span><strong class="t-track">—</strong></div>
-            <div class="metric"><span>Statut</span><strong class="t-status">—</strong></div>
-            <div class="metric"><span>Mesurée</span><strong class="t-speed">—</strong></div>
-            <div class="metric"><span>L/R</span><strong class="t-wheels">—</strong></div>
-          </div>
-          <div class="control-grid">
-            <div class="ctrl-block speed-block">
-              <div class="ctrl-head">
-                <h3>Vitesse</h3>
-                <span class="cmd-hint">demandée <span class="t-cmd-speed">0</span> mm/s</span>
-              </div>
-              <div class="speed-readout"><output class="speed-value">0</output><span>mm/s</span></div>
-              <input class="speed-slider" type="range" min="-100" max="1000" value="0" step="10" />
-              <div class="btn-row tight speed-presets"></div>
-              <details class="advanced">
-                <summary>Accélération</summary>
-                <label class="inline">Accel <input class="accel-input" type="number" min="0" max="2500" value="1400" /></label>
-              </details>
-            </div>
-            <div class="ctrl-block">
-              <h3>Voie</h3>
-              <p class="hint-inline">Offset demandé (≠ position mesurée)</p>
-              <div class="slider-meta"><output class="lane-value">0</output><span>offset</span></div>
-              <input class="lane-slider" type="range" min="-68" max="68" value="0" step="1" />
-              <div class="btn-row tight">
-                <button class="btn secondary btn-lane" type="button">Changer voie</button>
-                <button class="btn ghost btn-lane-cancel" type="button">Annuler</button>
-              </div>
-            </div>
-            <div class="ctrl-block span-2">
-              <div class="ctrl-head">
-                <h3>Feux</h3>
-                <span class="light-active-label">effet : <strong class="t-light-preset">—</strong></span>
-              </div>
-              <div class="presets light-presets"></div>
-              <details class="advanced">
-                <summary>Feux avancés</summary>
-                <div class="lights-grid"></div>
-                <div class="btn-row" style="margin-top:0.5rem">
-                  <button class="btn accent btn-lights" type="button">Envoyer</button>
-                </div>
-              </details>
-            </div>
-            <div class="ctrl-block span-2 hold-block">
-              <div class="hold-bar">
-                <label class="hold-toggle">
-                  <input class="hold-toggle-input" type="checkbox" />
-                  <span>Hold actif — réaffirme vitesse (broker partagé)</span>
-                </label>
-                <div class="hold-meta">
-                  <span class="hold-hz-label">— Hz</span>
-                  <span class="hold-sent-label">0 envois</span>
-                  <span class="hold-last-label">dernier : —</span>
-                </div>
-              </div>
-              <details class="advanced">
-                <summary>Commandes secondaires</summary>
-                <div class="btn-row tight">
-                  <button class="btn accent btn-assert" type="button">Sync / Assert</button>
-                  <button class="btn ghost btn-clear-slot" type="button">Retirer slot</button>
-                  <button class="btn ghost btn-kb-focus" type="button">Focus clavier</button>
-                </div>
-              </details>
-            </div>
-          </div>
-        </article>
+    <!-- ========== PILOTAGE : commandes | circuit | télémétrie ========== -->
+    <section class="view view-pilot is-active" data-view-panel="pilot" id="viewPilot" data-focus="A">
+      <div class="vehicle-selector" id="vehicleSelector" role="tablist" aria-label="Piste pilotée">
+        <button type="button" class="veh-sel is-active" data-slot="A" role="tab" aria-selected="true">
+          <span class="veh-sel-slot">A</span>
+          <span class="veh-sel-body">
+            <strong class="veh-sel-model">Libre</strong>
+            <span class="veh-sel-meta">Aucun véhicule</span>
+          </span>
+          <span class="veh-sel-state" data-conn="off"></span>
+        </button>
+        <button type="button" class="veh-sel" data-slot="B" role="tab" aria-selected="false">
+          <span class="veh-sel-slot">B</span>
+          <span class="veh-sel-body">
+            <strong class="veh-sel-model">Libre</strong>
+            <span class="veh-sel-meta">Aucun véhicule</span>
+          </span>
+          <span class="veh-sel-state" data-conn="off"></span>
+        </button>
+        <button type="button" class="veh-sel veh-sel-dual" data-slot="dual" role="tab" aria-selected="false" title="Afficher A et B ensemble">
+          <span class="veh-sel-slot">A+B</span>
+          <span class="veh-sel-body">
+            <strong class="veh-sel-model">Double</strong>
+            <span class="veh-sel-meta">Deux cockpits</span>
+          </span>
+        </button>
       </div>
 
-      <aside class="map-dock panel" id="mapPanel">
-        <div class="panel-head">
-          <h2>Circuit</h2>
-          <p id="mapStatus">Aucune map</p>
-        </div>
-        <div class="map-meta">
-          <span>Départ <strong id="mapStartLabel">—</strong></span>
-          <span>Pos <strong id="mapPosLabel">—</strong></span>
-          <span>Latence <strong id="mapLatencyLabel">—</strong></span>
-        </div>
-        <div class="map-canvas-wrap">
-          <div class="map-toolbar">
-            <button type="button" class="btn ghost tiny" id="btnMapZoomIn" title="Zoom +">+</button>
-            <button type="button" class="btn ghost tiny" id="btnMapZoomOut" title="Zoom −">−</button>
-            <button type="button" class="btn ghost tiny" id="btnMapResetView" title="Recentrer">⌂</button>
-            <label class="tiny-check"><input type="checkbox" id="chkSegNumbers" checked /> n°</label>
+      <!-- ===== Cockpit A (display: contents → controls col.1 / télémétrie col.3) ===== -->
+      <article class="cockpit" data-slot="A" id="cockpitA">
+        <section class="cockpit-controls panel">
+          <header class="cockpit-head">
+            <div class="cockpit-ident">
+              <span class="slot-tag">Piste A</span>
+              <h2 class="cockpit-title">Libre</h2>
+              <p class="cockpit-id">Aucun véhicule</p>
+            </div>
+            <div class="cockpit-badges">
+              <span class="mode-badge" data-mode="idle">Manuel</span>
+              <span class="conn-badge" data-conn="off">Hors ligne</span>
+            </div>
+            <div class="btn-row tight cockpit-conn">
+              <button class="btn primary btn-connect" type="button">Connecter</button>
+              <button class="btn ghost btn-disconnect" type="button">Off</button>
+            </div>
+          </header>
+
+          <div class="conflict-banner" hidden>
+            <strong>Commande externe contradictoire</strong>
+            <span class="conflict-detail">—</span>
           </div>
-          <svg id="mapSvg" class="map-svg" viewBox="0 0 420 360" role="img" aria-label="Circuit">
-            <defs>
-              <filter id="mapGlow" x="-40%" y="-40%" width="180%" height="180%">
-                <feGaussianBlur stdDeviation="2" result="blur" />
-                <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
-              </filter>
-            </defs>
-            <g id="mapTrackBase"></g>
-            <g id="mapSegments"></g>
-            <g id="mapLabels"></g>
-            <circle id="mapCar" class="map-car" r="7" cx="-20" cy="-20" hidden></circle>
-          </svg>
-          <div class="map-legend">
-            <span class="leg-straight">droit</span>
-            <span class="leg-left">gauche</span>
-            <span class="leg-right">droite</span>
-            <span class="leg-start">départ</span>
-            <span class="leg-line">ligne de départ</span>
-            <span class="leg-locked">corrigé</span>
+
+          <div class="ctrl-block speed-block">
+            <div class="ctrl-head">
+              <h3>Vitesse</h3>
+              <span class="cmd-hint">demandée <span class="t-cmd-speed">0</span> mm/s</span>
+            </div>
+            <div class="speed-readout"><output class="speed-value">0</output><span>mm/s</span></div>
+            <input class="speed-slider" type="range" min="-100" max="1000" value="0" step="10" />
+            <div class="btn-row tight speed-presets"></div>
+            <button class="btn danger btn-panic btn-block" type="button">STOP piste A</button>
+            <details class="advanced">
+              <summary>Accélération</summary>
+              <label class="inline">Accel <input class="accel-input" type="number" min="0" max="2500" value="1400" /></label>
+            </details>
           </div>
-        </div>
-        <div id="segPopover" class="seg-popover" hidden>
-          <strong id="segPopTitle">Segment</strong>
-          <p id="segPopBody"></p>
-          <div class="btn-row tight seg-turn-btns" title="Corriger le type de ce bout">
-            <button type="button" class="btn ghost tiny" data-turn="straight">Droit</button>
-            <button type="button" class="btn ghost tiny" data-turn="left">↰ Gauche</button>
-            <button type="button" class="btn ghost tiny" data-turn="right">↱ Droite</button>
-            <button type="button" class="btn ghost tiny" data-turn="auto">Auto</button>
+
+          <div class="ctrl-block lane-block">
+            <div class="ctrl-head">
+              <h3>Voie</h3>
+              <span class="hint-inline">offset demandé (≠ position mesurée)</span>
+            </div>
+            <div class="lane-meter" aria-hidden="true"><span class="lane-marker"></span></div>
+            <div class="slider-meta"><output class="lane-value">0</output><span>offset</span></div>
+            <input class="lane-slider" type="range" min="-68" max="68" value="0" step="1" />
+            <div class="btn-row tight lane-quick"></div>
+            <div class="btn-row tight">
+              <button class="btn secondary btn-lane" type="button">Changer voie</button>
+              <button class="btn ghost btn-lane-cancel" type="button">Annuler</button>
+            </div>
           </div>
-          <div class="btn-row tight">
-            <button type="button" class="btn primary tiny" id="btnSegSetStart" hidden>Départ ici</button>
-            <button type="button" class="btn ghost tiny" id="btnSegPopClose">Fermer</button>
+
+          <div class="ctrl-block lights-block">
+            <div class="ctrl-head">
+              <h3>Feux</h3>
+              <span class="light-active-label">effet : <strong class="t-light-preset">—</strong></span>
+            </div>
+            <div class="presets light-presets"></div>
+            <details class="advanced">
+              <summary>Feux avancés</summary>
+              <div class="lights-grid"></div>
+              <div class="btn-row" style="margin-top:0.5rem">
+                <button class="btn accent btn-lights" type="button">Envoyer</button>
+              </div>
+            </details>
           </div>
-        </div>
-        <div class="map-mapping-setup">
-          <label class="slowdown-label">
-            Nombre de bouts (map)
-            <span class="slowdown-readout">Traits par tour · <strong id="mapPartCountHint">auto</strong></span>
-            <input id="mapPartCount" type="number" min="0" max="50" value="0" title="0 = auto (ligne de départ) ; sinon nombre de traits par tour (1–50)" />
-          </label>
-          <p class="hint">0 = auto : le tour se ferme au 2ᵉ passage sur la ligne de départ. La pièce départ/arrivée compte pour 2 traits. Le mapping fait 2 tours puis compare les bouts.</p>
-        </div>
-        <div class="map-actions btn-row tight">
-          <button id="btnMapStart" class="btn accent" type="button">Mapper</button>
-          <button id="btnMapStop" class="btn ghost" type="button">Stop map</button>
-          <button id="btnLatency" class="btn secondary" type="button">Latence</button>
-        </div>
-        <div id="mappingProgressBox" class="mapping-progress" hidden>
-          <span id="mappingProgressText">—</span>
-          <div class="progress-bar"><div id="mappingProgressFill"></div></div>
-        </div>
-      </aside>
+
+          <div class="ctrl-block hold-block">
+            <div class="hold-bar">
+              <label class="hold-toggle">
+                <input class="hold-toggle-input" type="checkbox" />
+                <span>Hold actif — réaffirme vitesse (broker partagé)</span>
+              </label>
+              <div class="hold-meta">
+                <span class="hold-hz-label">— Hz</span>
+                <span class="hold-sent-label">0 envois</span>
+                <span class="hold-last-label">dernier : —</span>
+              </div>
+            </div>
+            <details class="advanced">
+              <summary>Commandes secondaires</summary>
+              <div class="btn-row tight">
+                <button class="btn accent btn-assert" type="button">Sync / Assert</button>
+                <button class="btn ghost btn-clear-slot" type="button">Retirer slot</button>
+                <button class="btn ghost btn-kb-focus" type="button">Focus clavier</button>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <aside class="cockpit-telemetry panel">
+          <div class="tele-head">
+            <h2>Télémétrie</h2>
+            <span class="tele-slot">Piste A</span>
+          </div>
+
+          <div class="gauge" data-zone="low">
+            <svg class="gauge-svg" viewBox="0 0 200 170" role="img" aria-label="Vitesse mesurée">
+              <path class="gauge-track" pathLength="100" d="M 27.25 142 A 84 84 0 1 1 172.75 142" />
+              <path class="gauge-fill" pathLength="100" d="M 27.25 142 A 84 84 0 1 1 172.75 142" stroke-dasharray="0 100" />
+              <line class="gauge-tick major" x1="41.11" y1="134.00" x2="34.18" y2="138.00" />
+            <text class="gauge-tick-label" x="51.50" y="128.00" text-anchor="middle" dy=".35em">0</text>
+            <line class="gauge-tick" x1="28.39" y1="107.53" x2="24.42" y2="107.94" />
+            <line class="gauge-tick major" x1="35.33" y1="78.99" x2="27.72" y2="76.51" />
+            <text class="gauge-tick-label" x="46.74" y="82.70" text-anchor="middle" dy=".35em">200</text>
+            <line class="gauge-tick" x1="46.49" y1="51.82" x2="43.52" y2="49.15" />
+            <line class="gauge-tick major" x1="72.34" y1="37.88" x2="69.09" y2="30.57" />
+            <text class="gauge-tick-label" x="77.22" y="48.84" text-anchor="middle" dy=".35em">400</text>
+            <line class="gauge-tick" x1="100.00" y1="28.00" x2="100.00" y2="24.00" />
+            <line class="gauge-tick major" x1="127.66" y1="37.88" x2="130.91" y2="30.57" />
+            <text class="gauge-tick-label" x="122.78" y="48.84" text-anchor="middle" dy=".35em">600</text>
+            <line class="gauge-tick" x1="153.51" y1="51.82" x2="156.48" y2="49.15" />
+            <line class="gauge-tick major" x1="164.67" y1="78.99" x2="172.28" y2="76.51" />
+            <text class="gauge-tick-label" x="153.26" y="82.70" text-anchor="middle" dy=".35em">800</text>
+            <line class="gauge-tick" x1="171.61" y1="107.53" x2="175.58" y2="107.94" />
+            <line class="gauge-tick major" x1="158.89" y1="134.00" x2="165.82" y2="138.00" />
+            <text class="gauge-tick-label" x="148.50" y="128.00" text-anchor="middle" dy=".35em">1000</text>
+              <g class="gauge-cmd-mark" transform="rotate(-120 100 100)"><path d="M100 11 L94.5 0.5 L105.5 0.5 Z" /></g>
+              <text class="gauge-num t-speed" x="100" y="108" text-anchor="middle">—</text>
+              <text class="gauge-unit" x="100" y="126" text-anchor="middle">mm/s mesurée</text>
+              <text class="gauge-sub" x="100" y="152" text-anchor="middle">CMD <tspan class="gauge-cmd-text">0</tspan></text>
+            </svg>
+          </div>
+
+          <div class="tele-grid">
+            <div class="metric metric-battery">
+              <span>Batterie</span>
+              <strong class="t-battery">—</strong>
+              <div class="bar"><i class="bar-fill bat-fill"></i></div>
+            </div>
+            <div class="metric metric-rssi">
+              <span>RSSI</span>
+              <strong class="t-rssi">—</strong>
+              <div class="rssi-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            </div>
+            <div class="metric"><span>Piste</span><strong class="t-track">—</strong></div>
+            <div class="metric"><span>Statut</span><strong class="t-status">—</strong></div>
+            <div class="metric metric-wide"><span>Roues L / R</span><strong class="t-wheels">—</strong></div>
+          </div>
+
+          <div class="chart-card">
+            <div class="chart-head">
+              <h3>Vitesse · 90 s</h3>
+              <span class="chart-legend"><i class="lg lg-measured"></i>mesurée <i class="lg lg-cmd"></i>demandée</span>
+            </div>
+            <canvas class="chart-canvas speed-history"></canvas>
+          </div>
+
+          <div class="mini-chrono" title="Chronomètre (voir Course)">
+            <div><span>Temps</span><strong data-chrono="timer">00:00.00</strong></div>
+            <div><span>Tour</span><strong data-chrono="lap">—</strong></div>
+            <div><span>Best</span><strong data-chrono="best">—</strong></div>
+            <div><span>Δ dernier</span><strong data-chrono="delta">—</strong></div>
+          </div>
+        </aside>
+      </article>
+
+
+      <!-- ===== Cockpit B (display: contents → controls col.1 / télémétrie col.3) ===== -->
+      <article class="cockpit cockpit-b" data-slot="B" id="cockpitB">
+        <section class="cockpit-controls panel">
+          <header class="cockpit-head">
+            <div class="cockpit-ident">
+              <span class="slot-tag slot-b">Piste B</span>
+              <h2 class="cockpit-title">Libre</h2>
+              <p class="cockpit-id">Aucun véhicule</p>
+            </div>
+            <div class="cockpit-badges">
+              <span class="mode-badge" data-mode="idle">Manuel</span>
+              <span class="conn-badge" data-conn="off">Hors ligne</span>
+            </div>
+            <div class="btn-row tight cockpit-conn">
+              <button class="btn primary btn-connect" type="button">Connecter</button>
+              <button class="btn ghost btn-disconnect" type="button">Off</button>
+            </div>
+          </header>
+
+          <div class="conflict-banner" hidden>
+            <strong>Commande externe contradictoire</strong>
+            <span class="conflict-detail">—</span>
+          </div>
+
+          <div class="ctrl-block speed-block">
+            <div class="ctrl-head">
+              <h3>Vitesse</h3>
+              <span class="cmd-hint">demandée <span class="t-cmd-speed">0</span> mm/s</span>
+            </div>
+            <div class="speed-readout"><output class="speed-value">0</output><span>mm/s</span></div>
+            <input class="speed-slider" type="range" min="-100" max="1000" value="0" step="10" />
+            <div class="btn-row tight speed-presets"></div>
+            <button class="btn danger btn-panic btn-block" type="button">STOP piste B</button>
+            <details class="advanced">
+              <summary>Accélération</summary>
+              <label class="inline">Accel <input class="accel-input" type="number" min="0" max="2500" value="1400" /></label>
+            </details>
+          </div>
+
+          <div class="ctrl-block lane-block">
+            <div class="ctrl-head">
+              <h3>Voie</h3>
+              <span class="hint-inline">offset demandé (≠ position mesurée)</span>
+            </div>
+            <div class="lane-meter" aria-hidden="true"><span class="lane-marker"></span></div>
+            <div class="slider-meta"><output class="lane-value">0</output><span>offset</span></div>
+            <input class="lane-slider" type="range" min="-68" max="68" value="0" step="1" />
+            <div class="btn-row tight lane-quick"></div>
+            <div class="btn-row tight">
+              <button class="btn secondary btn-lane" type="button">Changer voie</button>
+              <button class="btn ghost btn-lane-cancel" type="button">Annuler</button>
+            </div>
+          </div>
+
+          <div class="ctrl-block lights-block">
+            <div class="ctrl-head">
+              <h3>Feux</h3>
+              <span class="light-active-label">effet : <strong class="t-light-preset">—</strong></span>
+            </div>
+            <div class="presets light-presets"></div>
+            <details class="advanced">
+              <summary>Feux avancés</summary>
+              <div class="lights-grid"></div>
+              <div class="btn-row" style="margin-top:0.5rem">
+                <button class="btn accent btn-lights" type="button">Envoyer</button>
+              </div>
+            </details>
+          </div>
+
+          <div class="ctrl-block hold-block">
+            <div class="hold-bar">
+              <label class="hold-toggle">
+                <input class="hold-toggle-input" type="checkbox" />
+                <span>Hold actif — réaffirme vitesse (broker partagé)</span>
+              </label>
+              <div class="hold-meta">
+                <span class="hold-hz-label">— Hz</span>
+                <span class="hold-sent-label">0 envois</span>
+                <span class="hold-last-label">dernier : —</span>
+              </div>
+            </div>
+            <details class="advanced">
+              <summary>Commandes secondaires</summary>
+              <div class="btn-row tight">
+                <button class="btn accent btn-assert" type="button">Sync / Assert</button>
+                <button class="btn ghost btn-clear-slot" type="button">Retirer slot</button>
+                <button class="btn ghost btn-kb-focus" type="button">Focus clavier</button>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <aside class="cockpit-telemetry panel">
+          <div class="tele-head">
+            <h2>Télémétrie</h2>
+            <span class="tele-slot">Piste B</span>
+          </div>
+
+          <div class="gauge" data-zone="low">
+            <svg class="gauge-svg" viewBox="0 0 200 170" role="img" aria-label="Vitesse mesurée">
+              <path class="gauge-track" pathLength="100" d="M 27.25 142 A 84 84 0 1 1 172.75 142" />
+              <path class="gauge-fill" pathLength="100" d="M 27.25 142 A 84 84 0 1 1 172.75 142" stroke-dasharray="0 100" />
+              <line class="gauge-tick major" x1="41.11" y1="134.00" x2="34.18" y2="138.00" />
+            <text class="gauge-tick-label" x="51.50" y="128.00" text-anchor="middle" dy=".35em">0</text>
+            <line class="gauge-tick" x1="28.39" y1="107.53" x2="24.42" y2="107.94" />
+            <line class="gauge-tick major" x1="35.33" y1="78.99" x2="27.72" y2="76.51" />
+            <text class="gauge-tick-label" x="46.74" y="82.70" text-anchor="middle" dy=".35em">200</text>
+            <line class="gauge-tick" x1="46.49" y1="51.82" x2="43.52" y2="49.15" />
+            <line class="gauge-tick major" x1="72.34" y1="37.88" x2="69.09" y2="30.57" />
+            <text class="gauge-tick-label" x="77.22" y="48.84" text-anchor="middle" dy=".35em">400</text>
+            <line class="gauge-tick" x1="100.00" y1="28.00" x2="100.00" y2="24.00" />
+            <line class="gauge-tick major" x1="127.66" y1="37.88" x2="130.91" y2="30.57" />
+            <text class="gauge-tick-label" x="122.78" y="48.84" text-anchor="middle" dy=".35em">600</text>
+            <line class="gauge-tick" x1="153.51" y1="51.82" x2="156.48" y2="49.15" />
+            <line class="gauge-tick major" x1="164.67" y1="78.99" x2="172.28" y2="76.51" />
+            <text class="gauge-tick-label" x="153.26" y="82.70" text-anchor="middle" dy=".35em">800</text>
+            <line class="gauge-tick" x1="171.61" y1="107.53" x2="175.58" y2="107.94" />
+            <line class="gauge-tick major" x1="158.89" y1="134.00" x2="165.82" y2="138.00" />
+            <text class="gauge-tick-label" x="148.50" y="128.00" text-anchor="middle" dy=".35em">1000</text>
+              <g class="gauge-cmd-mark" transform="rotate(-120 100 100)"><path d="M100 11 L94.5 0.5 L105.5 0.5 Z" /></g>
+              <text class="gauge-num t-speed" x="100" y="108" text-anchor="middle">—</text>
+              <text class="gauge-unit" x="100" y="126" text-anchor="middle">mm/s mesurée</text>
+              <text class="gauge-sub" x="100" y="152" text-anchor="middle">CMD <tspan class="gauge-cmd-text">0</tspan></text>
+            </svg>
+          </div>
+
+          <div class="tele-grid">
+            <div class="metric metric-battery">
+              <span>Batterie</span>
+              <strong class="t-battery">—</strong>
+              <div class="bar"><i class="bar-fill bat-fill"></i></div>
+            </div>
+            <div class="metric metric-rssi">
+              <span>RSSI</span>
+              <strong class="t-rssi">—</strong>
+              <div class="rssi-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            </div>
+            <div class="metric"><span>Piste</span><strong class="t-track">—</strong></div>
+            <div class="metric"><span>Statut</span><strong class="t-status">—</strong></div>
+            <div class="metric metric-wide"><span>Roues L / R</span><strong class="t-wheels">—</strong></div>
+          </div>
+
+          <div class="chart-card">
+            <div class="chart-head">
+              <h3>Vitesse · 90 s</h3>
+              <span class="chart-legend"><i class="lg lg-measured"></i>mesurée <i class="lg lg-cmd"></i>demandée</span>
+            </div>
+            <canvas class="chart-canvas speed-history"></canvas>
+          </div>
+
+          <div class="mini-chrono" title="Chronomètre (voir Course)">
+            <div><span>Temps</span><strong data-chrono="timer">00:00.00</strong></div>
+            <div><span>Tour</span><strong data-chrono="lap">—</strong></div>
+            <div><span>Best</span><strong data-chrono="best">—</strong></div>
+            <div><span>Δ dernier</span><strong data-chrono="delta">—</strong></div>
+          </div>
+        </aside>
+      </article>
+
+      <div class="pilot-map-col" id="pilotMapHost">
+        <aside class="map-dock panel" id="mapPanel">
+          <div id="raceBanner" class="race-banner" data-state="idle">
+            <span class="rb-dot"></span>
+            <div class="rb-text">
+              <strong id="raceBannerTitle">Aucune map</strong>
+              <span id="raceBannerMeta">Lance un mapping ou charge une map</span>
+            </div>
+          </div>
+          <div class="panel-head">
+            <div>
+              <h2>Circuit</h2>
+              <p id="mapStatus">Aucune map</p>
+            </div>
+          </div>
+          <div class="map-meta">
+            <span>Départ <strong id="mapStartLabel">—</strong></span>
+            <span>Pos <strong id="mapPosLabel">—</strong></span>
+            <span>Latence <strong id="mapLatencyLabel">—</strong></span>
+          </div>
+          <div class="map-canvas-wrap">
+            <div class="map-toolbar">
+              <button type="button" class="btn ghost tiny" id="btnMapZoomIn" title="Zoom +">+</button>
+              <button type="button" class="btn ghost tiny" id="btnMapZoomOut" title="Zoom −">−</button>
+              <button type="button" class="btn ghost tiny" id="btnMapResetView" title="Recentrer">⌂</button>
+              <button type="button" class="btn ghost tiny" id="btnMapFullscreen" title="Plein écran (Échap pour quitter)">⛶</button>
+              <label class="tiny-check"><input type="checkbox" id="chkSegNumbers" checked /> n°</label>
+              <label class="tiny-check" title="Dimensions officielles pour le dessin ; mesures L/R inchangées"><input type="checkbox" id="chkCanonical" /> canonique</label>
+              <label class="tiny-check" title="Ferme artificiellement la boucle (masque l'écart). Décoché = tracé réel ouvert"><input type="checkbox" id="chkClosedLoop" /> fermer</label>
+            </div>
+            <svg id="mapSvg" class="map-svg" viewBox="0 0 420 360" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Circuit">
+              <defs>
+                <filter id="mapGlow" x="-40%" y="-40%" width="180%" height="180%">
+                  <feGaussianBlur stdDeviation="2" result="blur" />
+                  <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+                </filter>
+              </defs>
+              <g id="mapTrackBase"></g>
+              <g id="mapSegments"></g>
+              <g id="mapLabels"></g>
+              <circle id="mapCarB" class="map-car map-car-b" r="6" cx="-20" cy="-20" style="display:none"></circle>
+              <circle id="mapCar" class="map-car" r="7" cx="-20" cy="-20" style="display:none"></circle>
+            </svg>
+            <div class="map-legend">
+              <span class="leg-straight">droit</span>
+              <span class="leg-left">gauche</span>
+              <span class="leg-right">droite</span>
+              <span class="leg-cross">croisement</span>
+              <span class="leg-start">départ</span>
+              <span class="leg-line">ligne de départ</span>
+              <span class="leg-locked">corrigé</span>
+              <span class="leg-uncertain">incertain</span>
+              <span class="leg-mismatch">écart tours</span>
+              <span class="leg-aberrant">longueur ?</span>
+            </div>
+          </div>
+
+          <div class="chart-card speed-profile-card">
+            <div class="chart-head">
+              <h3>Profil de vitesse</h3>
+              <span id="speedProfileMeta" class="chart-meta">—</span>
+            </div>
+            <canvas id="speedProfileChart" class="chart-canvas"></canvas>
+            <div class="chart-legend">
+              <span><i class="lg lg-straight"></i>droit</span>
+              <span><i class="lg lg-preturn"></i>avant virage</span>
+              <span><i class="lg lg-turn"></i>virage</span>
+              <span><i class="lg lg-current"></i>position</span>
+            </div>
+          </div>
+
+          <div id="segPopover" class="seg-popover" hidden>
+            <strong id="segPopTitle">Segment</strong>
+            <p id="segPopBody"></p>
+            <div class="btn-row tight seg-turn-btns" title="Corriger le type de ce bout">
+              <button type="button" class="btn ghost tiny" data-turn="straight">Droit</button>
+              <button type="button" class="btn ghost tiny" data-turn="left">↰ Gauche</button>
+              <button type="button" class="btn ghost tiny" data-turn="right">↱ Droite</button>
+              <button type="button" class="btn ghost tiny" data-turn="intersection">✕ Croisement</button>
+              <button type="button" class="btn ghost tiny" data-turn="auto">Auto</button>
+            </div>
+            <div class="btn-row tight">
+              <button type="button" class="btn primary tiny" id="btnSegSetStart" hidden>Départ ici</button>
+              <button type="button" class="btn ghost tiny" id="btnSegPopClose">Fermer</button>
+            </div>
+          </div>
+
+          <div class="map-mapping-setup">
+            <label class="slowdown-label">
+              Nombre de bouts (map)
+              <span class="slowdown-readout">Traits par tour · <strong id="mapPartCountHint">auto</strong></span>
+              <input id="mapPartCount" type="number" min="0" max="50" value="0" title="0 = auto (ligne de départ) ; sinon nombre de traits par tour (1–50)" />
+            </label>
+            <p class="hint">0 = auto : chaque tour se ferme au passage START. Dès qu’un tour se referme sur le bout de départ (même le 1er), le mapping s’arrête. Tours suivants seulement si la géométrie n’est pas encore bonne (max 4) — ou Stop manuel.</p>
+          </div>
+          <div class="map-actions btn-row tight">
+            <button id="btnMapStart" class="btn accent" type="button">Mapper</button>
+            <button id="btnMapStop" class="btn ghost" type="button">Stop map</button>
+            <button id="btnLatency" class="btn secondary" type="button">Latence</button>
+          </div>
+          <div id="mappingProgressBox" class="mapping-progress" hidden>
+            <span id="mappingProgressText">—</span>
+            <div class="progress-bar"><div id="mappingProgressFill"></div></div>
+          </div>
+        </aside>
+      </div>
     </section>
 
-    <!-- ========== COURSE ========== -->
+    <!-- ========== COURSE : race control ========== -->
     <section class="view view-race" data-view-panel="race" id="viewRace" hidden>
       <div class="race-layout">
-        <div class="panel race-controls">
-          <div class="panel-head"><h2>Course map</h2><p>Automatisme sur carte</p></div>
-          <div class="btn-row tight">
-            <button id="btnRacePickMap" class="btn primary" type="button">Choisir map</button>
-            <button id="btnLaunchRace" class="btn accent" type="button">Lancer</button>
-            <button id="btnRaceMappedStop" class="btn danger" type="button">Stop course</button>
-          </div>
-          <div id="raceMapPicker" class="race-map-picker" hidden>
-            <div id="raceMapList" class="race-map-list"></div>
-          </div>
-          <p class="hint">Map active : <strong id="raceActiveMapName">—</strong></p>
-
-          <div class="map-slowdown-tools">
-            <label class="slowdown-label">
-              Vitesse ligne droite
-              <span class="slowdown-readout"><strong id="straightMaxValue">1000</strong> / 1000</span>
-              <input id="straightMaxSlider" type="range" min="0" max="1000" step="10" value="1000" />
-            </label>
-            <label class="slowdown-label">
-              Vitesse dans les virages
-              <span class="slowdown-readout"><strong id="turnSpeedValue">300</strong> / 1000</span>
-              <input id="turnSpeedSlider" type="range" min="0" max="1000" step="10" value="300" />
-            </label>
-            <label class="slowdown-label">
-              Vitesse du bout droit avant le virage
-              <span class="slowdown-readout"><strong id="preturnSpeedValue">300</strong> / 1000</span>
-              <input id="preturnSpeedSlider" type="range" min="0" max="1000" step="10" value="300" />
-            </label>
-            <label class="slowdown-label">
-              Bouts freinés avant virage
-              <span class="slowdown-readout"><strong id="lookaheadValue">1</strong> bout(s)</span>
-              <input id="lookaheadSlider" type="range" min="0" max="3" step="1" value="1" />
-            </label>
-          </div>
-
-          <div class="map-library">
-            <div class="map-course-tools">
-              <label>Nom <input id="courseNameInput" type="text" maxlength="64" placeholder="ovale-lab" /></label>
-              <button id="btnCourseSave" class="btn accent" type="button">Sauver</button>
-              <label>Maps <select id="courseSelect"><option value="">—</option></select></label>
-              <button id="btnCourseLoad" class="btn primary" type="button">Charger</button>
-              <button id="btnCourseDelete" class="btn ghost" type="button">Suppr.</button>
+        <div class="race-col">
+          <div class="panel race-controls">
+            <div class="panel-head"><div><h2>Race control</h2><p>Automatisme sur carte</p></div></div>
+            <div class="btn-row tight race-main-actions">
+              <button id="btnRacePickMap" class="btn primary" type="button">Choisir map</button>
+              <button id="btnLaunchRace" class="btn accent" type="button">Lancer</button>
+              <button id="btnRaceMappedStop" class="btn danger" type="button">Stop course</button>
             </div>
-          </div>
+            <div id="raceMapPicker" class="race-map-picker" hidden>
+              <div id="raceMapList" class="race-map-list"></div>
+            </div>
+            <p class="hint">Map active : <strong id="raceActiveMapName">—</strong></p>
 
-          <details class="advanced">
-            <summary>Réglages map avancés</summary>
-            <p class="hint">Nb de bouts : réglé dans Pilotage (panneau Circuit), avant Mapper.</p>
-            <div class="map-seg-tools">
-              <label>Segment <input id="mapSegIndex" type="number" min="0" value="0" /></label>
-              <label>Vitesse max <input id="mapSegSpeed" type="number" min="0" max="1000" step="10" value="700" /></label>
-              <button id="btnMapSegSpeed" class="btn secondary" type="button">Appliquer</button>
+            <div class="map-slowdown-tools">
+              <label class="slowdown-label">
+                Vitesse ligne droite
+                <span class="slowdown-readout"><strong id="straightMaxValue">1000</strong> / 1000</span>
+                <input id="straightMaxSlider" type="range" min="0" max="1000" step="10" value="1000" />
+              </label>
+              <label class="slowdown-label">
+                Vitesse dans les virages
+                <span class="slowdown-readout"><strong id="turnSpeedValue">300</strong> / 1000</span>
+                <input id="turnSpeedSlider" type="range" min="0" max="1000" step="10" value="300" />
+              </label>
+              <label class="slowdown-label">
+                Vitesse du bout droit avant le virage
+                <span class="slowdown-readout"><strong id="preturnSpeedValue">300</strong> / 1000</span>
+                <input id="preturnSpeedSlider" type="range" min="0" max="1000" step="10" value="300" />
+              </label>
+              <label class="slowdown-label">
+                Bouts freinés avant virage
+                <span class="slowdown-readout"><strong id="lookaheadValue">1</strong> bout(s)</span>
+                <input id="lookaheadSlider" type="range" min="0" max="3" step="1" value="1" />
+              </label>
             </div>
-            <div class="map-curve-tools">
-              <button id="btnRebuildMap" class="btn accent" type="button" title="Reclasse les bouts non corrigés et redessine">Recalculer</button>
+
+            <div class="map-library">
+              <div class="map-course-tools">
+                <label>Nom <input id="courseNameInput" type="text" maxlength="64" placeholder="ovale-lab" /></label>
+                <button id="btnCourseSave" class="btn accent" type="button">Sauver</button>
+                <label>Maps <select id="courseSelect"><option value="">—</option></select></label>
+                <button id="btnCourseLoad" class="btn primary" type="button">Charger</button>
+                <button id="btnCourseDelete" class="btn ghost" type="button">Suppr.</button>
+              </div>
             </div>
-          </details>
+
+            <details class="advanced">
+              <summary>Réglages map avancés</summary>
+              <p class="hint">Nb de bouts : réglé dans Pilotage (panneau Circuit), avant Mapper.</p>
+              <div class="map-seg-tools">
+                <label>Segment <input id="mapSegIndex" type="number" min="0" value="0" /></label>
+                <label>Vitesse max <input id="mapSegSpeed" type="number" min="0" max="1000" step="10" value="700" /></label>
+                <button id="btnMapSegSpeed" class="btn secondary" type="button">Appliquer</button>
+              </div>
+              <div class="map-curve-tools">
+                <button id="btnRebuildMap" class="btn accent" type="button" title="Reclasse les bouts non corrigés et redessine">Recalculer</button>
+              </div>
+            </details>
+          </div>
         </div>
 
-        <div class="panel race-chrono">
-          <div class="panel-head"><h2>Chrono</h2><p>Manuel (pas de traits tour auto fiables)</p></div>
-          <div class="race-timer-block">
-            <span class="race-label">Temps</span>
-            <div id="raceTimer" class="race-timer">00:00.00</div>
+        <div class="race-col">
+          <div class="panel race-map-slot" id="raceMapSlot">
+            <div id="raceMapHost" class="race-map-host"></div>
+            <p class="hint">Clique un segment du circuit : il devient le départ de la course.</p>
+            <div id="selectedHero" class="focus-strip compact">
+              <div>
+                <p class="focus-label">Focus</p>
+                <strong id="heroTitle">Aucun</strong>
+                <p id="heroMeta">—</p>
+              </div>
+              <div class="focus-actions">
+                <button id="btnHeroConnect" class="btn primary" type="button">Connecter</button>
+                <button id="btnManualDrive" class="btn ghost" type="button" aria-pressed="false">WASD</button>
+                <button id="btnHeroPanic" class="btn danger" type="button">STOP</button>
+              </div>
+            </div>
+            <p id="manualDriveHint" class="manual-drive-hint" hidden>
+              <kbd>W</kbd>/<kbd>S</kbd> vitesse · <kbd>A</kbd>/<kbd>D</kbd> voie · <kbd>Espace</kbd> défauts · <kbd>1</kbd>/<kbd>2</kbd> A/B
+            </p>
           </div>
-          <div class="race-mini">
-            <div class="race-stat"><span class="race-label">Tour</span><strong id="raceLapCurrent">—</strong></div>
-            <div class="race-stat"><span class="race-label">Best</span><strong id="raceBest">—</strong></div>
-            <div class="race-stat"><span class="race-label">#</span><strong id="raceLapCount">0</strong></div>
-          </div>
-          <div class="btn-row race-actions">
-            <button id="btnRaceStart" class="btn primary" type="button">Départ</button>
-            <button id="btnRaceLap" class="btn accent" type="button">Tour</button>
-            <button id="btnRaceStop" class="btn ghost" type="button">Fin</button>
-            <button id="btnRaceReset" class="btn ghost" type="button">Reset</button>
-          </div>
-          <div id="raceLapList" class="race-laps"></div>
-          <p class="hint" id="raceAutoHint">Course auto : segment <strong id="raceSegHint">—</strong> · cible <strong id="raceSpeedHint">—</strong></p>
         </div>
 
-        <div class="panel race-map-slot" id="raceMapSlot">
-          <div id="raceMapHost" class="race-map-host"></div>
-          <p class="hint">Clique un segment du circuit : il devient le départ de la course.</p>
-          <div id="selectedHero" class="focus-strip compact">
-            <div>
-              <p class="focus-label">Focus</p>
-              <strong id="heroTitle">Aucun</strong>
-              <p id="heroMeta">—</p>
+        <div class="race-col">
+          <div class="panel race-chrono">
+            <div class="panel-head"><div><h2>Chrono</h2><p>Manuel (pas de traits tour auto fiables)</p></div></div>
+            <div class="race-timer-block">
+              <span class="race-label">Temps</span>
+              <div id="raceTimer" class="race-timer" data-chrono="timer">00:00.00</div>
             </div>
-            <div class="focus-actions">
-              <button id="btnHeroConnect" class="btn primary" type="button">Connecter</button>
-              <button id="btnManualDrive" class="btn ghost" type="button" aria-pressed="false">WASD</button>
-              <button id="btnHeroPanic" class="btn danger" type="button">STOP</button>
+            <div class="race-mini">
+              <div class="race-stat"><span class="race-label">Tour</span><strong id="raceLapCurrent">—</strong></div>
+              <div class="race-stat"><span class="race-label">Best</span><strong id="raceBest">—</strong></div>
+              <div class="race-stat"><span class="race-label">#</span><strong id="raceLapCount">0</strong></div>
             </div>
+            <div class="race-delta-row">
+              <div class="race-stat"><span class="race-label">Δ dernier tour</span><strong id="raceDelta" data-chrono="delta">—</strong></div>
+              <div class="race-stat"><span class="race-label">Δ live vs best</span><strong id="raceDeltaLive" data-chrono="live">—</strong></div>
+            </div>
+            <div class="btn-row race-actions">
+              <button id="btnRaceStart" class="btn primary" type="button">Départ</button>
+              <button id="btnRaceLap" class="btn accent" type="button">Tour</button>
+              <button id="btnRaceStop" class="btn ghost" type="button">Fin</button>
+              <button id="btnRaceReset" class="btn ghost" type="button">Reset</button>
+            </div>
+            <h3 class="sub-title">Historique des tours &amp; écarts</h3>
+            <div id="raceLapList" class="race-laps"></div>
+            <p class="hint" id="raceAutoHint">Course auto : segment <strong id="raceSegHint">—</strong> · cible <strong id="raceSpeedHint">—</strong></p>
           </div>
-          <p id="manualDriveHint" class="manual-drive-hint" hidden>
-            <kbd>W</kbd>/<kbd>S</kbd> vitesse · <kbd>A</kbd>/<kbd>D</kbd> voie · <kbd>Espace</kbd> défauts · <kbd>1</kbd>/<kbd>2</kbd> A/B
-          </p>
         </div>
       </div>
     </section>
 
-    <!-- ========== CONFIG ========== -->
+    <!-- ========== CONFIG : sidebar ========== -->
     <section class="view view-config" data-view-panel="config" id="viewConfig" hidden>
-      <div class="config-grid">
-        <article class="panel">
-          <div class="panel-head"><h2>Garage</h2><p>Découverte &amp; assignation A/B</p></div>
-          <div class="btn-row tight">
-            <button id="btnDiscover" class="btn accent" type="button">Rescanner</button>
-            <button id="btnStopScan" class="btn ghost" type="button">Stop scan</button>
-          </div>
-          <div id="vehicleList" class="vehicle-list"><p class="empty">Aucun véhicule…</p></div>
-          <details class="advanced">
-            <summary>Ajout manuel</summary>
-            <div class="manual-add">
-              <input id="manualId" type="text" placeholder="ID véhicule" />
-              <input id="manualModel" type="text" placeholder="Modèle" />
-              <button id="btnAddManual" class="btn secondary" type="button">Ajouter</button>
+      <div class="config-layout">
+        <nav class="config-nav" id="configNav" aria-label="Sections de configuration">
+          <button type="button" class="config-tab is-active" data-config-tab="garage"><span class="ct-ico">01</span>Garage</button>
+          <button type="button" class="config-tab" data-config-tab="profils"><span class="ct-ico">02</span>Profils</button>
+          <button type="button" class="config-tab" data-config-tab="mqtt"><span class="ct-ico">03</span>MQTT</button>
+          <button type="button" class="config-tab" data-config-tab="hold"><span class="ct-ico">04</span>Hold</button>
+          <button type="button" class="config-tab" data-config-tab="events"><span class="ct-ico">05</span>Événements</button>
+          <button type="button" class="config-tab" data-config-tab="diag"><span class="ct-ico">06</span>Diagnostic</button>
+        </nav>
+
+        <div class="config-content">
+          <article class="panel config-panel" data-config-panel="garage">
+            <div class="panel-head"><div><h2>Garage</h2><p>Découverte &amp; assignation A/B</p></div></div>
+            <div class="btn-row tight">
+              <button id="btnDiscover" class="btn accent" type="button">Rescanner</button>
+              <button id="btnStopScan" class="btn ghost" type="button">Stop scan</button>
             </div>
-          </details>
-        </article>
+            <div id="vehicleList" class="vehicle-list"><p class="empty">Aucun véhicule…</p></div>
+            <details class="advanced">
+              <summary>Ajout manuel</summary>
+              <div class="manual-add">
+                <input id="manualId" type="text" placeholder="ID véhicule" />
+                <input id="manualModel" type="text" placeholder="Modèle" />
+                <button id="btnAddManual" class="btn secondary" type="button">Ajouter</button>
+              </div>
+            </details>
+          </article>
 
-        <article class="panel">
-          <div class="panel-head"><h2>Profils</h2><p>Presets locaux</p></div>
-          <div id="profileList" class="profile-list"></div>
-          <details class="advanced">
-            <summary>Sauver un profil</summary>
-            <div class="profile-save">
-              <input id="profileName" type="text" placeholder="Nom" />
-              <select id="profileTarget">
-                <option value="A">Depuis A</option>
-                <option value="B">Depuis B</option>
-              </select>
-              <button id="btnSaveProfile" class="btn secondary" type="button">Sauver</button>
+          <article class="panel config-panel" data-config-panel="profils" hidden>
+            <div class="panel-head"><div><h2>Profils</h2><p>Presets locaux</p></div></div>
+            <div id="profileList" class="profile-list"></div>
+            <details class="advanced">
+              <summary>Sauver un profil</summary>
+              <div class="profile-save">
+                <input id="profileName" type="text" placeholder="Nom" />
+                <select id="profileTarget">
+                  <option value="A">Depuis A</option>
+                  <option value="B">Depuis B</option>
+                </select>
+                <button id="btnSaveProfile" class="btn secondary" type="button">Sauver</button>
+              </div>
+            </details>
+          </article>
+
+          <article class="panel config-panel" data-config-panel="mqtt" hidden>
+            <div class="panel-head"><div><h2>MQTT</h2><p>Broker lab hyperdrive</p></div></div>
+            <div class="form-grid">
+              <label>Broker <input id="brokerHost" type="text" value="10.42.0.1" /></label>
+              <label>Port <input id="brokerPort" type="number" value="1883" /></label>
+              <label>Host ID <input id="hostId" type="text" value="hyperdrive" /></label>
+              <label>User <input id="mqttUsername" type="text" value="Your_mom" autocomplete="username" /></label>
+              <label>Password <input id="mqttPassword" type="password" value="" placeholder="(vide)" autocomplete="current-password" /></label>
             </div>
-          </details>
-        </article>
+            <div class="btn-row">
+              <button id="btnConnect" class="btn primary" type="button">Reconnecter</button>
+              <button id="btnDisconnect" class="btn ghost" type="button">Déconnecter</button>
+            </div>
+          </article>
 
-        <article class="panel">
-          <div class="panel-head"><h2>MQTT</h2><p>Broker lab hyperdrive</p></div>
-          <div class="form-grid">
-            <label>Broker <input id="brokerHost" type="text" value="10.42.0.1" /></label>
-            <label>Port <input id="brokerPort" type="number" value="1883" /></label>
-            <label>Host ID <input id="hostId" type="text" value="hyperdrive" /></label>
-            <label>User <input id="mqttUsername" type="text" value="Your_mom" autocomplete="username" /></label>
-            <label>Password <input id="mqttPassword" type="password" value="" placeholder="(vide)" autocomplete="current-password" /></label>
-          </div>
-          <div class="btn-row">
-            <button id="btnConnect" class="btn primary" type="button">Reconnecter</button>
-            <button id="btnDisconnect" class="btn ghost" type="button">Déconnecter</button>
-          </div>
-        </article>
+          <article class="panel config-panel" data-config-panel="hold" hidden>
+            <div class="panel-head"><div><h2>Hold</h2><p>Fréquence de réaffirmation (1–10 Hz)</p></div></div>
+            <label class="slowdown-label">
+              Fréquence globale
+              <span class="slowdown-readout"><strong id="holdHzValue">3</strong> Hz</span>
+              <input id="holdHzSlider" type="range" min="1" max="10" step="0.5" value="3" />
+            </label>
+            <p class="hint">Réaffirme la vitesse (et les feux moins souvent). Ne republie pas les changements de voie.</p>
+          </article>
 
-        <article class="panel">
-          <div class="panel-head"><h2>Hold</h2><p>Fréquence de réaffirmation (1–10 Hz)</p></div>
-          <label class="slowdown-label">
-            Fréquence globale
-            <span class="slowdown-readout"><strong id="holdHzValue">3</strong> Hz</span>
-            <input id="holdHzSlider" type="range" min="1" max="10" step="0.5" value="3" />
-          </label>
-          <p class="hint">Réaffirme la vitesse (et les feux moins souvent). Ne republie pas les changements de voie.</p>
-        </article>
+          <article class="panel config-panel" data-config-panel="events" hidden>
+            <div class="panel-head"><div><h2>Événements</h2><p>Historique compact</p></div></div>
+            <div id="eventLog" class="event-log"></div>
+            <button type="button" class="btn ghost tiny" id="btnClearEvents">Vider</button>
+          </article>
 
-        <article class="panel">
-          <div class="panel-head"><h2>Événements</h2><p>Historique compact</p></div>
-          <div id="eventLog" class="event-log"></div>
-          <button type="button" class="btn ghost tiny" id="btnClearEvents">Vider</button>
-        </article>
-
-        <article class="panel span-all">
-          <div class="panel-head"><h2>Diagnostic</h2><p>Journal technique MQTT</p></div>
-          <p class="hint" id="debugPath">Fichier : <code>hyperdrive-remote/debug.log</code></p>
-          <div class="btn-row">
-            <button id="btnDebugSnapshot" class="btn secondary" type="button">Snapshot</button>
-            <button id="btnDebugClear" class="btn ghost" type="button">Vider debug.log</button>
-            <button id="btnDebugOpenHint" class="btn ghost" type="button">Chemin</button>
-            <button id="btnClearLog" class="btn ghost" type="button">Vider journal</button>
-          </div>
-          <pre id="log" class="log"></pre>
-        </article>
+          <article class="panel config-panel" data-config-panel="diag" hidden>
+            <div class="panel-head"><div><h2>Diagnostic</h2><p>Journal technique MQTT</p></div></div>
+            <p class="hint" id="debugPath">Fichier : <code>hyperdrive-remote/debug.log</code></p>
+            <div class="btn-row">
+              <button id="btnDebugSnapshot" class="btn secondary" type="button">Snapshot</button>
+              <button id="btnDebugClear" class="btn ghost" type="button">Vider debug.log</button>
+              <button id="btnDebugOpenHint" class="btn ghost" type="button">Chemin</button>
+              <button id="btnClearLog" class="btn ghost" type="button">Vider journal</button>
+            </div>
+            <pre id="log" class="log"></pre>
+          </article>
+        </div>
       </div>
     </section>
   </main>

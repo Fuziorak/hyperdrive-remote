@@ -49,6 +49,10 @@ export const state = {
   conflictNotifiedAt: {},
   lightPreset: { A: null, B: null },
   view: "pilot",
+  /** Piste affichée dans la vue Pilotage (A | B). */
+  pilotSlot: "A",
+  /** Onglet actif de la sidebar Config. */
+  configTab: "garage",
   slots: { A: null, B: null },
   selectedId: null,
   autoBootDone: false,
@@ -58,6 +62,10 @@ export const state = {
   manualSlot: "A",
   mapZoom: 1,
   showSegNumbers: true,
+  /** Affichage aux dimensions canoniques (mesures brutes inchangées côté serveur). */
+  showCanonical: false,
+  /** Cosmétique : forcer la fermeture visuelle (masque l'écart fin→début). Défaut = ouvert. */
+  showClosedLoop: false,
   chrono: {
     running: false,
     startTs: 0,
@@ -82,11 +90,15 @@ export const state = {
     lap1Count: 0,
     lap2Count: 0,
     lapsDone: 0,
-    lapsRequired: 2,
+    lapsRequired: 4,
+    lapsMin: 2,
+    locUncertain: false,
     lapLen: 0,
     comparisons: null,
     courseName: null,
     courses: [],
+    /** Positions optionnelles d'autres véhicules { [vehicleId]: segmentIndex } si le serveur les fournit. */
+    positions: null,
     partCount: null,
     straightMaxSpeed: 1000,
     turnSpeed: 300,

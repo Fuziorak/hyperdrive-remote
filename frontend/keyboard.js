@@ -1,7 +1,7 @@
 // Conduite clavier : W/S vitesse, A/D voie (maintenus), Espace = défauts, 1/2 = piste.
 
 import {
-  cockpitEl, sendLane, sendSpeed, setCockpitLaneUI, setCockpitSpeedUI, updateFleetCount,
+  cockpitEl, sendLane, sendSpeed, setCockpitLaneUI, setCockpitSpeedUI, setPilotFocus, updateFleetCount,
 } from "./cockpit.js";
 import { state } from "./state.js";
 import { $, clamp, toast, toastError } from "./ui.js";
@@ -57,7 +57,9 @@ function setManualDrive(on) {
   btn.textContent = state.manualDrive ? "Clavier ON" : "Clavier WASD";
   $("manualDriveHint").hidden = !state.manualDrive;
   if (state.manualDrive) {
-    state.manualSlot = state.slots.A ? "A" : state.slots.B ? "B" : "A";
+    state.manualSlot = state.slots[state.pilotSlot]
+      ? state.pilotSlot
+      : state.slots.A ? "A" : state.slots.B ? "B" : "A";
     toast(`WASD maintenu → piste ${state.manualSlot}`);
   } else {
     toast("Clavier OFF");
@@ -124,6 +126,7 @@ export function wireKeyboard() {
     ev.preventDefault();
     if (code === "1" || code === "2") {
       state.manualSlot = code === "1" ? "A" : "B";
+      setPilotFocus(state.manualSlot); // le cockpit affiché suit la piste clavier
       updateFleetCount();
       toast(`Clavier → piste ${state.manualSlot}`);
       return;

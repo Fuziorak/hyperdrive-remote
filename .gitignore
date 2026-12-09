@@ -14,3 +14,7 @@ Thumbs.db
 .idea/
 .vscode/
 *.lnk
+
+# Cartes locales / essais de mapping (JSON volumineux, régénérables)
+courses/Test *.json
+maps/track.json

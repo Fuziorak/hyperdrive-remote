@@ -792,6 +792,7 @@ class MqttBridge:
             f"Anki/Vehicles/U/{vehicle_id}/S/onTrack",
             f"Anki/Vehicles/U/{vehicle_id}/S/battery/level",
             f"Anki/Vehicles/U/{vehicle_id}/E/wheelDistance",
+            f"Anki/Vehicles/U/{vehicle_id}/E/track",
             f"Anki/Vehicles/U/{vehicle_id}/E/#",
         ]
         for t in patterns:
@@ -874,6 +875,8 @@ class MqttBridge:
             "Anki/Vehicles/U/+/S/status",
             # Toujours écouter les traits roues (mapping / latence / course)
             "Anki/Vehicles/U/+/E/wheelDistance",
+            # ID de type de pièce Anki (renfort mapping, avec wheelDistance)
+            "Anki/Vehicles/U/+/E/track",
             # Intents d’autres clients (détection conflits) — callerId = dernier segment
             "Anki/Vehicles/U/+/I/+",
         ]
@@ -1085,6 +1088,33 @@ class MqttBridge:
                     if isinstance(val, (int, float)):
                         v["rssi"] = int(val)
                         changed = True
+                elif leaf == "track" and parent == "E":
+                    # Ex. {"trackID": 33, "trackLocation": 5, "direction": "left"}
+                    track_val = val if isinstance(val, dict) else None
+                    if track_val is None and isinstance(payload, dict) and isinstance(payload.get("payload"), dict):
+                        track_val = payload.get("payload")
+                    if isinstance(track_val, dict) and track_val.get("trackID") is not None:
+                        try:
+                            tid = int(track_val["trackID"])
+                        except (TypeError, ValueError):
+                            tid = None
+                        if tid is not None:
+                            v["lastTrack"] = {
+                                "trackId": tid,
+                                "trackLocation": track_val.get("trackLocation"),
+                                "direction": track_val.get("direction"),
+                                "ts": payload.get("timestamp") if isinstance(payload, dict) else time.time(),
+                            }
+                            changed = True
+                            if self.track.mapping:
+                                debug_log.info(
+                                    "mqtt",
+                                    "track",
+                                    topic=f"Anki/Vehicles/U/{vid}/E/track",
+                                    vehicleId=vid,
+                                    trackId=tid,
+                                    trackLocation=track_val.get("trackLocation"),
+                                )
                 elif is_wheel_distance:
                     left = right = None
                     candidates = [val]
@@ -1097,12 +1127,15 @@ class MqttBridge:
                             break
                     if left is not None and right is not None:
                         v["wheelDistance"] = {"left": left, "right": right}
+                        # Associer le dernier E/track vu juste avant ce trait (pièce quittée).
+                        track_snap = v.pop("lastTrack", None)
                         changed = True
                         wd = (
                             vid,
                             float(left),
                             float(right),
                             payload.get("timestamp") if isinstance(payload, dict) else None,
+                            track_snap,
                         )
                         if self.track.mapping or self.track.latency_active or self.track.race_active:
                             debug_log.info(
@@ -1112,6 +1145,7 @@ class MqttBridge:
                                 vehicleId=vid,
                                 left=left,
                                 right=right,
+                                trackId=(track_snap or {}).get("trackId") if track_snap else None,
                                 mapping=self.track.mapping,
                             )
                 snap = dict(v)
@@ -1130,7 +1164,7 @@ class MqttBridge:
                     self.track.race_active
                     and (self.track.race_vehicle or "").upper() == vid_u
                 )
-                self.track.on_wheel_distance(wd[0], wd[1], wd[2], wd[3])
+                self.track.on_wheel_distance(wd[0], wd[1], wd[2], wd[3], track=wd[4] if len(wd) > 4 else None)
                 if pending_latency and self.track.latency_result:
                     try:
                         self.panic_stop(vid)
@@ -1147,6 +1181,6 @@ class MqttBridge:
                     except Exception as exc:
                         debug_log.warn("mqtt", "race speed apply failed", error=str(exc))
             if changed and snap is not None and leaf in {
-                "status", "connection", "speed", "onTrack", "level", "rssi", "wheelDistance",
+                "status", "connection", "speed", "onTrack", "level", "rssi", "wheelDistance", "track",
             }:
                 self._emit({"type": "vehicleUpdate", "vehicleId": vid, "state": snap})

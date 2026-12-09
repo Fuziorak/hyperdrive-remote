@@ -1,6 +1,7 @@
 // Circuit : snapshot piste, dessin SVG, mapping, bibliothèque de maps, course auto.
 
 import { api, post } from "./api.js";
+import { drawSpeedProfile } from "./charts.js";
 import { refreshAllCockpitChrome, requireSlot } from "./cockpit.js";
 import { resetMappingState, state } from "./state.js";
 import {
@@ -39,6 +40,7 @@ export function syncRaceSettings(src) {
   RACE_SETTINGS.forEach((cfg) => {
     if (src[cfg.key] != null) syncRaceSetting(cfg, src[cfg.key]);
   });
+  renderSpeedProfile();
 }
 
 function readRaceSettings() {
@@ -98,11 +100,15 @@ export function applyTrackSnapshot(track) {
   t.lap1Count = track.lap1Count || 0;
   t.lap2Count = track.lap2Count || 0;
   t.lapsDone = track.lapsDone || 0;
-  t.lapsRequired = track.lapsRequired || 2;
+  t.lapsRequired = track.lapsRequired || 4;
+  t.lapsMin = track.lapsMin || 2;
   t.lapLen = track.lapLen || 0;
+  if (track.locUncertain != null) t.locUncertain = !!track.locUncertain;
   t.lastSample = track.lastSample || null;
   t.comparisons = track.comparisons || t.map?.comparisons || null;
   t.courses = track.courses || [];
+  // Positions d'autres véhicules (optionnel : seulement si le serveur les publie)
+  t.positions = track.positions || null;
 
   // Le champ « nombre de bouts » appartient à l'utilisateur (0 = auto) : jamais réécrit ici.
   t.partCount = track.partCount || track.map?.partCount || null;
@@ -136,24 +142,24 @@ export function updateMappingProgressUI() {
     fill.style.width = "100%";
     return;
   }
-  const need = t.lapsRequired || 2;
-  const lap = Math.min((t.lapsDone || 0) + 1, need);
+  const need = t.lapsRequired || 4;
+  const minL = t.lapsMin || 2;
+  const done = t.lapsDone || 0;
+  const lap = Math.min(done + 1, need);
   const lap1 = t.lap1Count || 0;
-  const lap2 = t.lap2Count || 0;
-  const lapLen = t.lapLen || lap1;
+  const cur = t.lap2Count || 0;
+  const lapLen = t.lapLen || lap1 || 1;
   let pct;
   let detail;
-  if ((t.lapsDone || 0) >= 1 && lapLen > 0) {
-    pct = Math.min(100, Math.round(50 + (50 * lap2) / lapLen));
-    detail = ` · tour2 ${lap2}/${lapLen} · ${lap1 + lap2}/${lapLen * 2} mesures`;
+  if (done >= 1) {
+    pct = Math.min(99, Math.round((100 * done) / need + (100 / need) * (cur / Math.max(lapLen, 1))));
+    detail = ` · tour ${lap} en cours ${cur} bouts · min ${minL} · max ${need}`;
+  } else if (t.partCount) {
+    pct = Math.min(20, Math.round((20 * lap1) / t.partCount));
+    detail = ` · ${lap1}/${t.partCount} · auto multi-tours après le 1er`;
   } else {
-    if (t.partCount) {
-      pct = Math.min(50, Math.round((50 * lap1) / t.partCount));
-      detail = ` · ${lap1}/${t.partCount} · cible ${t.partCount * 2} mesures`;
-    } else {
-      pct = Math.min(45, lap1 * 2);
-      detail = ` · ${lap1} bouts · auto : fin du tour au 2e passage sur la ligne de départ`;
-    }
+    pct = Math.min(18, lap1 * 2);
+    detail = ` · ${lap1} bouts · fin du tour au 2e passage START`;
   }
   txt.textContent = `Tour ${lap}/${need}${detail}`;
   fill.style.width = `${pct}%`;
@@ -264,7 +270,13 @@ function pointsToSvg(points, bounds) {
     .join(" ");
 }
 
-function segmentPoints(seg) {
+function segmentPoints(seg, { canonical = false, closed = false } = {}) {
+  if (canonical && Array.isArray(seg.pathCanonical) && seg.pathCanonical.length >= 2) {
+    return seg.pathCanonical;
+  }
+  if (closed && Array.isArray(seg.pathClosed) && seg.pathClosed.length >= 2) {
+    return seg.pathClosed;
+  }
   if (Array.isArray(seg.path) && seg.path.length >= 2) return seg.path;
   return [{ x: seg.x0, y: seg.y0 }, { x: seg.x1, y: seg.y1 }];
 }
@@ -291,7 +303,7 @@ function mapStatusText(map, segs) {
   if (t.raceActive) return `Course map · segment ${t.currentSegment}`;
   if (segs.length) {
     const cname = t.courseName ? ` · ${t.courseName}` : "";
-    return `Circuit prêt${cname} · ${segs.length} bouts · ${turnSummaryText(map)} · clic = bout`;
+    return `Circuit prêt${cname} · ${segs.length} bouts · ${turnSummaryText(map)}${validationHint(map)} · clic = bout`;
   }
   return "Aucune map — lance un mapping ou charge une course sauvée";
 }
@@ -300,13 +312,48 @@ function mapStatusText(map, segs) {
 function turnSummaryText(map) {
   const s = map?.turnSummary;
   if (!s) return "virages ?";
-  const base = `${s.rights} D / ${s.lefts} G`;
+  const x = s.intersections ? ` · ${s.intersections}✕` : "";
+  const base = `${s.rights} D / ${s.lefts} G${x}`;
   return s.closed
     ? `${base} ✓`
     : `${base} = ${Math.abs(s.netQuarters) * 90}° ≠ 360° ⚠ corrige un bout (clic)`;
 }
 
-const TURN_LABELS = { straight: "droit", left: "virage gauche", right: "virage droite" };
+function validationHint(map) {
+  const v = map?.validation;
+  const ol = map?.openLoop;
+  if (!v && !ol && !map?.candidateSource) return "";
+  const bits = [];
+  if (map?.candidateSource) bits.push(`source ${map.candidateSource}`);
+  const gap = ol?.gapCm ?? v?.gapCm;
+  const heading = ol?.headingErrorDeg ?? v?.headingErrorDeg;
+  if (gap != null) bits.push(`fermeture ${Number(gap).toFixed(0)} cm`);
+  if (heading != null) bits.push(`${Number(heading).toFixed(0)}°`);
+  if (map?.geometricValidity?.ok === false) bits.push("géom. ⚠");
+  else if (map?.geometricValidity?.ok) bits.push("géom. ✓");
+  if (v?.uncertainSegmentIds?.length) bits.push(`incertains #${v.uncertainSegmentIds.join(",")}`);
+  if (v?.mismatchedSegmentIds?.length) bits.push(`écart #${v.mismatchedSegmentIds.join(",")}`);
+  if (v?.conflictSegmentIds?.length) bits.push(`conflits #${v.conflictSegmentIds.join(",")}`);
+  const lenIds = [...(v?.shortSegmentIds || []), ...(v?.longSegmentIds || [])];
+  if (lenIds.length) bits.push(`long. #${lenIds.join(",")}`);
+  if (v?.warnings?.length && !v.ok) bits.push(`⚠`);
+  return bits.length ? ` · ${bits.join(" · ")}` : "";
+}
+
+function segmentNeedsAttention(seg) {
+  return !!(
+    (seg.turnUncertain && !seg.turnLocked) ||
+    seg.matched === false ||
+    seg.lengthFlag
+  );
+}
+
+const TURN_LABELS = {
+  straight: "droit",
+  left: "virage gauche",
+  right: "virage droite",
+  intersection: "croisement",
+};
 
 function showSegmentPopover(seg) {
   const pop = $("segPopover");
@@ -317,24 +364,120 @@ function showSegmentPopover(seg) {
   pop.querySelectorAll("[data-turn]").forEach((b) => {
     b.classList.toggle("is-active", seg.turnLocked ? b.dataset.turn === seg.turn : b.dataset.turn === "auto");
   });
+  const flags = [];
+  if (seg.turnLocked) flags.push("corrigé");
+  if (seg.turnUncertain && !seg.turnLocked) flags.push("incertain");
+  if (seg.matched === false) flags.push("écart tours");
+  if (seg.lengthFlag === "short") flags.push("trop court");
+  if (seg.lengthFlag === "long") flags.push("trop long");
+  if (seg.piece === "start") flags.push(seg.startLine ? "START ligne" : "START ~33cm");
+  if (seg.turn === "intersection" && seg.intersectionWith != null) flags.push(`croise #${seg.intersectionWith}`);
+  if (seg.trackId != null) flags.push(`id ${seg.trackId}${seg.pieceKind ? `/${seg.pieceKind}` : ""}`);
   setText(
     "segPopTitle",
-    `Segment ${seg.id} · ${TURN_LABELS[seg.turn] || "?"}${seg.turnLocked ? " (corrigé)" : ""}${seg.startLine ? " · ligne de départ" : ""}`
+    `Segment ${seg.id} · ${TURN_LABELS[seg.turn] || "?"}` +
+      (flags.length ? ` · ${flags.join(" · ")}` : "")
   );
   const l1 = seg.lap1 ? `Tour1 L/R ${seg.lap1.left}/${seg.lap1.right}` : "";
   const l2 = seg.lap2 ? `Tour2 L/R ${seg.lap2.left}/${seg.lap2.right}` : "";
   const conf =
     seg.confidence != null
-      ? `Confiance ${(Number(seg.confidence) * 100).toFixed(0)}%${seg.matched ? " · match" : " · écart"}`
+      ? `Confiance ${(Number(seg.confidence) * 100).toFixed(0)}%${seg.matched ? " · match" : " · écart tours"}`
+      : "";
+  const lenNote =
+    seg.lengthFlag === "short"
+      ? " (anormalement courte — possible parasite)"
+      : seg.lengthFlag === "long"
+        ? " (anormalement longue — possible trait manqué)"
+        : "";
+  const tid =
+    seg.trackId != null
+      ? `TrackID Anki : ${seg.trackId}${seg.pieceKind ? ` (${seg.pieceKind})` : ""}\n`
       : "";
   body.textContent =
     `Bout #${seg.id ?? "?"}\n` +
     `Fusion L/R : ${seg.left} / ${seg.right}\n` +
     `${l1}${l1 && l2 ? "\n" : ""}${l2}\n` +
     `${conf}\n` +
-    `Longueur : ${seg.length ?? "—"}\n` +
+    `${tid}` +
+    `Longueur : ${seg.length ?? "—"}${lenNote}\n` +
     `Vitesse max : ${seg.maxSpeed ?? "—"}\n` +
+    `Corrige le type ci-dessous si besoin (Auto = reclasser).\n` +
     `(SVG approximatif — pas une localisation GPS)`;
+}
+
+/** Point milieu d'un segment projeté dans le viewBox du SVG. */
+function segmentMid(seg, bounds, { canonical = false, closed = false } = {}) {
+  const pts = segmentPoints(seg, { canonical, closed });
+  return mapProject(pts[Math.floor(pts.length / 2)].x, pts[Math.floor(pts.length / 2)].y, bounds);
+}
+
+/** Les éléments SVG n'ont pas de propriété `hidden` : on passe par style.display. */
+function showSvg(el, on) {
+  if (el) el.style.display = on ? "" : "none";
+}
+
+// ——— bandeau d'état course + profil de vitesse ———
+
+export function updateRaceBanner() {
+  const t = state.track;
+  const banner = $("raceBanner");
+  const segs = (t.mapping ? t.preview : t.map)?.segments || [];
+  let st = "idle";
+  let title = "Aucune map";
+  let meta = "Lance un mapping ou charge une map";
+  if (t.mapping) {
+    const need = t.lapsRequired || 2;
+    st = "mapping";
+    title = "Mapping en cours";
+    meta = `${t.mappingVehicle ? `${t.mappingVehicle} · ` : ""}tour ${Math.min((t.lapsDone || 0) + 1, need)}/${need} · bout #${t.currentSegment} · ${t.lap1Count || 0} bouts`;
+  } else if (t.raceActive) {
+    const target = t.raceProfile?.[t.currentSegment]?.speed;
+    st = "race";
+    title = "Course en cours";
+    meta = `${t.raceVehicle ? `${t.raceVehicle} · ` : ""}segment ${t.currentSegment}${target != null ? ` · cible ${target} mm/s` : ""}`;
+  } else if (segs.length) {
+    st = "ready";
+    title = "Prêt au départ";
+    meta = `${t.courseName || "map chargée"} · ${segs.length} bouts · départ #${t.startSegment}`;
+  }
+  document.body.dataset.raceState = st;
+  if (!banner) return;
+  banner.dataset.state = st;
+  setText("raceBannerTitle", title);
+  setText("raceBannerMeta", meta);
+}
+
+/** Histogramme des vitesses cibles par segment (profil de course réel du serveur). */
+export function renderSpeedProfile() {
+  const canvas = $("speedProfileChart");
+  if (!canvas) return;
+  const t = state.track;
+  const profile = t.mapping ? [] : t.raceProfile || [];
+  const info = drawSpeedProfile(canvas, profile, {
+    current: profile.length ? t.currentSegment : null,
+    start: profile.length ? t.startSegment : null,
+  });
+  setText("speedProfileMeta", info ? `${info.count} bouts · ${info.min}–${info.max} mm/s` : "—");
+}
+
+function setMapFullscreen(on) {
+  const dock = $("mapPanel");
+  if (!dock) return;
+  dock.classList.toggle("is-fullscreen", on);
+  document.body.classList.toggle("map-fs-open", on);
+  const btn = $("btnMapFullscreen");
+  if (btn) {
+    btn.textContent = on ? "✕" : "⛶";
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  // Vrai plein écran navigateur quand c'est possible ; sinon l'overlay CSS suffit.
+  if (on && document.fullscreenEnabled && !document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else if (!on && document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+  }
+  requestAnimationFrame(renderSpeedProfile);
 }
 
 export function renderTrackMap() {
@@ -343,6 +486,7 @@ export function renderTrackMap() {
   const g = $("mapSegments");
   const labels = $("mapLabels");
   const car = $("mapCar");
+  const carB = $("mapCarB");
   const latLabel = $("mapLatencyLabel");
   const map = activeTrackMap();
   const segs = map?.segments || [];
@@ -358,33 +502,65 @@ export function renderTrackMap() {
     latLabel.textContent = latLabel.textContent || "—";
   }
 
+  updateRaceBanner();
   base.innerHTML = "";
   g.innerHTML = "";
   labels.innerHTML = "";
   if (!segs.length) {
-    car.hidden = true;
+    showSvg(car, false);
+    showSvg(carB, false);
+    renderSpeedProfile();
     return;
   }
 
-  const bounds = map.bounds || {};
-  const fullPath =
-    Array.isArray(map.path) && map.path.length >= 2
-      ? map.path
-      : segs.flatMap((seg, i) => (i === 0 ? segmentPoints(seg) : segmentPoints(seg).slice(1)));
+  const useCanon = !!(state.showCanonical && map.pathCanonical?.length >= 2);
+  const useClosed = !!(!useCanon && state.showClosedLoop && map.pathClosed?.length >= 2);
+  const bounds = (
+    useCanon ? map.boundsCanonical : useClosed ? map.boundsClosed || map.bounds : map.bounds
+  ) || {};
+  const fullPath = useCanon
+    ? map.pathCanonical
+    : useClosed
+      ? map.pathClosed
+      : Array.isArray(map.path) && map.path.length >= 2
+        ? map.path
+        : segs.flatMap((seg, i) => {
+            const pts = segmentPoints(seg);
+            return i === 0 ? pts : pts.slice(1);
+          });
   if (fullPath.length >= 2) {
     const d = pointsToSvg(fullPath, bounds);
     base.appendChild(svgEl("path", { d, class: "map-track-outline" }));
     base.appendChild(svgEl("path", { d, class: "map-track-lane" }));
+    base.appendChild(svgEl("path", { d, class: "map-track-center" }));
+  }
+
+  // Trait rouge fin→début : visible tant que le tracé n'est pas artificiellement fermé.
+  const ol = map.openLoop;
+  const pathOpen = map.pathOpen || (!useClosed ? map.path : null);
+  if (!useCanon && !useClosed && Array.isArray(pathOpen) && pathOpen.length >= 2 && ol && Number(ol.gapCm) > 1) {
+    const a = pathOpen[pathOpen.length - 1];
+    const b = pathOpen[0];
+    base.appendChild(
+      svgEl("path", {
+        d: pointsToSvg([a, b], bounds),
+        class: "map-open-gap",
+      })
+    );
   }
 
   segs.forEach((seg) => {
-    const pts = segmentPoints(seg);
+    const pts = segmentPoints(seg, { canonical: useCanon, closed: useClosed });
     const line = svgEl("path", { d: pointsToSvg(pts, bounds), "data-id": String(seg.id) });
     line.classList.add("map-seg", `turn-${seg.turn || "straight"}`);
     if (!t.mapping && seg.id === t.startSegment) line.classList.add("is-start");
     if (seg.id === t.currentSegment) line.classList.add("is-current");
     if (seg.turnLocked) line.classList.add("is-locked");
     if (seg.startLine) line.classList.add("is-start-line");
+    if (seg.piece === "start") line.classList.add("is-start-piece");
+    if (seg.turnUncertain && !seg.turnLocked) line.classList.add("is-uncertain");
+    if (seg.matched === false) line.classList.add("is-mismatch");
+    if (seg.lengthFlag) line.classList.add("is-aberrant");
     line.addEventListener("click", () => {
       showSegmentPopover(seg);
       setFieldValue("mapSegIndex", seg.id, { force: true });
@@ -401,7 +577,7 @@ export function renderTrackMap() {
         x: q.x.toFixed(1),
         y: (q.y - 8).toFixed(1),
         "text-anchor": "middle",
-        class: "map-seg-label",
+        class: segmentNeedsAttention(seg) ? "map-seg-label is-attention" : "map-seg-label",
       });
       label.textContent = String(seg.id);
       labels.appendChild(label);
@@ -409,15 +585,27 @@ export function renderTrackMap() {
   });
 
   const cur = segs[t.currentSegment] || segs[0];
-  const pts = segmentPoints(cur);
-  const mid = pts[Math.floor(pts.length / 2)];
-  const q = mapProject(mid.x, mid.y, bounds);
+  const q = segmentMid(cur, bounds, { canonical: useCanon, closed: useClosed });
   car.setAttribute("cx", q.x);
   car.setAttribute("cy", q.y);
-  car.hidden = false;
+  car.classList.toggle("is-uncertain", !!t.locUncertain);
+  showSvg(car, true);
+
+  // 2e voiture : seulement si le serveur publie sa position (aucune donnée inventée)
+  const idB = state.slots.B;
+  const posB = idB && t.positions ? t.positions[idB] : null;
+  if (carB && posB != null && segs[posB]) {
+    const qb = segmentMid(segs[posB], bounds, { canonical: useCanon, closed: useClosed });
+    carB.setAttribute("cx", qb.x);
+    carB.setAttribute("cy", qb.y);
+    showSvg(carB, true);
+  } else {
+    showSvg(carB, false);
+  }
 
   const idx = Number($("mapSegIndex").value) || 0;
   if (segs[idx]) setFieldValue("mapSegSpeed", segs[idx].maxSpeed ?? 700);
+  renderSpeedProfile();
 }
 
 /** Clic sur un segment : devient le départ tout de suite (pas de confirmation). */
@@ -454,8 +642,34 @@ function partCountHint(n) {
 
 // ——— câblage des boutons ———
 
+/** Plein écran, redimensionnement et copie de la latence vers l'en-tête. */
+function wireMapChrome() {
+  $("btnMapFullscreen")?.addEventListener("click", () => {
+    setMapFullscreen(!$("mapPanel").classList.contains("is-fullscreen"));
+  });
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement && $("mapPanel")?.classList.contains("is-fullscreen")) setMapFullscreen(false);
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && $("mapPanel")?.classList.contains("is-fullscreen")) setMapFullscreen(false);
+  });
+  window.addEventListener("resize", renderSpeedProfile);
+
+  // #mapLatencyLabel est écrit par plusieurs modules (track.js, connection.js) : on le recopie via observer.
+  const src = $("mapLatencyLabel");
+  const dst = $("headerLatencyValue");
+  if (src && dst) {
+    const sync = () => { dst.textContent = src.textContent || "—"; };
+    new MutationObserver(sync).observe(src, { childList: true, characterData: true, subtree: true });
+    sync();
+  }
+}
+
 export function wireTrack() {
   wireRaceSettings();
+  wireMapChrome();
+  updateRaceBanner();
+  renderSpeedProfile();
 
   $("mapPartCount").addEventListener("input", () => {
     const n = readPartCount();
@@ -604,6 +818,16 @@ export function wireTrack() {
     } catch (err) {
       toast(err.message);
     }
+  });
+
+  $("chkCanonical")?.addEventListener("change", (e) => {
+    state.showCanonical = !!e.target.checked;
+    renderTrackMap();
+  });
+
+  $("chkClosedLoop")?.addEventListener("change", (e) => {
+    state.showClosedLoop = !!e.target.checked;
+    renderTrackMap();
   });
 
   $("chkSegNumbers").addEventListener("change", (e) => {

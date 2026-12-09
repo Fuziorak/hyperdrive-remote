@@ -1,16 +1,139 @@
-// Pistes A/B : garage, cockpits (vitesse, voie, feux, Hold), profils.
+// Pistes A/B : garage, cockpits (vitesse, voie, feux, Hold), profils,
+// jauge SVG + télémétrie latérale, sélecteur double de véhicule, focus de pilotage.
 
 import { vehiclePost } from "./api.js";
+import { SeriesBuffer, drawSpeedHistory } from "./charts.js";
 import { applySnapshot } from "./connection.js";
 import {
   BUILTIN_PROFILES, LIGHT_PRESET_BTNS, SLOTS, SLOTS_KEY, STORAGE_KEY, state,
 } from "./state.js";
 import {
-  $, escapeHtml, isUserEditing, logLine, pushEvent, setText, toast, toastError,
+  $, clamp, escapeHtml, isUserEditing, logLine, pushEvent, setText, toast, toastError,
 } from "./ui.js";
 
 export function cockpitEl(slot) {
   return document.querySelector(`.cockpit[data-slot="${slot}"]`);
+}
+
+// ——— jauge / visuels télémétrie ———
+
+const GAUGE_MAX = 1000;
+const LANE_MIN = -68;
+const LANE_MAX = 68;
+const LANE_QUICK = [-68, -34, 0, 34, 68];
+
+/** Historique des vitesses (mesurée / demandée) par piste, échantillonné toutes les 500 ms. */
+const speedBuffers = { A: new SeriesBuffer(90000), B: new SeriesBuffer(90000) };
+let samplerTimer = null;
+
+/** Jauge : arc = vitesse mesurée réelle (mm/s). */
+function updateGauge(root, v) {
+  const gauge = root.querySelector(".gauge");
+  if (!gauge) return;
+  const measured = v && v.speed != null ? Number(v.speed) : null;
+  const frac = measured == null || Number.isNaN(measured) ? 0 : clamp(measured / GAUGE_MAX, 0, 1);
+  root.querySelector(".gauge-fill")?.setAttribute("stroke-dasharray", `${(frac * 100).toFixed(1)} 100`);
+  gauge.dataset.zone = frac > 0.8 ? "high" : frac > 0.5 ? "mid" : "low";
+}
+
+/** Repère orange de la jauge = vitesse demandée (slider). */
+function updateGaugeCmd(root) {
+  if (!root) return;
+  const cmd = Number(root.querySelector(".speed-slider").value) || 0;
+  const frac = clamp(cmd / GAUGE_MAX, 0, 1);
+  root.querySelector(".gauge-cmd-mark")?.setAttribute("transform", `rotate(${(-120 + 240 * frac).toFixed(1)} 100 100)`);
+  const txt = root.querySelector(".gauge-cmd-text");
+  if (txt) txt.textContent = String(cmd);
+}
+
+function updateBatteryRssi(root, v) {
+  const fill = root.querySelector(".bat-fill");
+  if (fill) {
+    const lvl = v.batteryLevel;
+    fill.style.width = lvl != null ? `${clamp(Number(lvl), 0, 100)}%` : "0%";
+    fill.dataset.level = lvl == null ? "" : lvl > 50 ? "ok" : lvl > 20 ? "mid" : "low";
+  }
+  const bars = root.querySelectorAll(".rssi-bars i");
+  const r = v.rssi != null ? Number(v.rssi) : null;
+  // dBm : plus proche de 0 = meilleur signal
+  const n = r == null || Number.isNaN(r) ? 0 : r >= -55 ? 4 : r >= -67 ? 3 : r >= -78 ? 2 : r >= -90 ? 1 : 0;
+  bars.forEach((b, i) => b.classList.toggle("on", i < n));
+}
+
+/** Position du marqueur de voie + bouton rapide actif. */
+function updateLaneVisual(root) {
+  if (!root) return;
+  const val = Number(root.querySelector(".lane-slider").value) || 0;
+  const pct = ((clamp(val, LANE_MIN, LANE_MAX) - LANE_MIN) / (LANE_MAX - LANE_MIN)) * 100;
+  root.querySelector(".lane-meter")?.style.setProperty("--lane", `${pct.toFixed(1)}%`);
+  root.querySelectorAll(".lane-quick .btn").forEach((b) => {
+    b.classList.toggle("is-active", Number(b.dataset.lane) === val);
+  });
+}
+
+// ——— sélecteur double véhicule + focus pilotage ———
+
+function updateSelectorCard(slot) {
+  const card = document.querySelector(`.veh-sel[data-slot="${slot}"]`);
+  if (!card) return;
+  const id = state.slots[slot];
+  const v = (id && state.vehicles[id]) || null;
+  card.querySelector(".veh-sel-model").textContent = v ? v.model || "Véhicule" : "Libre";
+  card.querySelector(".veh-sel-meta").textContent = id
+    ? `${id}${v && v.connected && v.speed != null ? ` · ${v.speed} mm/s` : ""}`
+    : "Aucun véhicule";
+  card.classList.toggle("is-empty", !id);
+  const stateEl = card.querySelector(".veh-sel-state");
+  if (stateEl) stateEl.dataset.conn = v && v.connected ? "on" : "off";
+}
+
+/** Affiche la piste A, B, ou les deux (dual) dans Pilotage. */
+export function setPilotFocus(slot) {
+  const dual = slot === "dual";
+  if (!dual && !SLOTS.includes(slot)) return;
+  state.pilotSlot = dual ? "dual" : slot;
+  if (!dual) {
+    state.manualSlot = slot; // WASD suit la piste affichée (en dual : inchangé / 1-2)
+    const id = state.slots[slot];
+    if (id) state.selectedId = id;
+  }
+  $("viewPilot")?.setAttribute("data-focus", dual ? "dual" : slot);
+  document.querySelectorAll(".cockpit").forEach((el) => {
+    el.classList.toggle("is-focused", dual || el.dataset.slot === slot);
+  });
+  document.querySelectorAll(".veh-sel").forEach((el) => {
+    const on = el.dataset.slot === (dual ? "dual" : slot);
+    el.classList.toggle("is-active", on);
+    el.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  updateFleetCount();
+  updateHero();
+  redrawSpeedHistory();
+}
+
+export function redrawSpeedHistory() {
+  SLOTS.forEach((slot) => {
+    const canvas = cockpitEl(slot)?.querySelector(".speed-history");
+    if (canvas) drawSpeedHistory(canvas, speedBuffers[slot]);
+  });
+}
+
+function startSpeedSampler() {
+  if (samplerTimer) return;
+  samplerTimer = setInterval(() => {
+    SLOTS.forEach((slot) => {
+      const root = cockpitEl(slot);
+      const id = state.slots[slot];
+      const v = (id && state.vehicles[id]) || null;
+      const live = !!(root && v && v.connected);
+      speedBuffers[slot].push(
+        live && v.speed != null ? Number(v.speed) : null,
+        live ? Number(root.querySelector(".speed-slider").value) : null
+      );
+    });
+    redrawSpeedHistory();
+  }, 500);
+  window.addEventListener("resize", redrawSpeedHistory);
 }
 
 /** Id du véhicule de la piste, sinon toast + throw "no vehicle". */
@@ -93,6 +216,8 @@ export function updateCockpitChrome(slot) {
 
   q(".t-cmd-speed").textContent = q(".speed-value").textContent || "0";
   q(".t-light-preset").textContent = state.lightPreset[slot] || "—";
+  updateGaugeCmd(root);
+  updateSelectorCard(slot);
 
   q(".hold-bar").classList.toggle("is-active", !!(id && state.hold[id]));
   const stats = (id && state.holdStats[id]) || {};
@@ -134,9 +259,13 @@ export function updateTelemetry(slot) {
   set(".t-battery", v.batteryLevel != null ? `${v.batteryLevel}%` : "—");
   set(".t-speed", v.speed != null ? String(v.speed) : "—");
   set(".t-track", v.onTrack == null ? "—" : v.onTrack ? "oui" : "non");
+  root.querySelector(".t-track").dataset.on = v.onTrack == null ? "" : v.onTrack ? "1" : "0";
   set(".t-rssi", v.rssi != null ? String(v.rssi) : "—");
   const wd = v.wheelDistance;
   set(".t-wheels", wd ? `${wd.left} / ${wd.right}` : "—");
+  updateGauge(root, v);
+  updateBatteryRssi(root, v);
+  updateSelectorCard(slot);
 }
 
 /** Télémétrie des pistes où roule ce véhicule. */
@@ -208,6 +337,7 @@ function assignSlot(slot, vehicleId) {
   saveSlots();
   renderVehicles();
   refreshAllCockpits();
+  setPilotFocus(slot);
 }
 
 function clearSlot(slot) {
@@ -232,7 +362,7 @@ export async function selectVehicleForControl(vehicleId, preferredSlot) {
   assignSlot(slot, vehicleId);
   try {
     await vehiclePost(vehicleId, "connect", { enable: true });
-    toast(`Piste ${slot} · connecté — commande à droite`);
+    toast(`Piste ${slot} · connecté — voir Pilotage`);
   } catch (err) {
     toast(err.message);
   }
@@ -327,11 +457,15 @@ function setSlider(root, slider, label, value) {
 }
 
 export function setCockpitSpeedUI(slot, value) {
-  setSlider(cockpitEl(slot), ".speed-slider", ".speed-value", value);
+  const root = cockpitEl(slot);
+  setSlider(root, ".speed-slider", ".speed-value", value);
+  updateGaugeCmd(root);
 }
 
 export function setCockpitLaneUI(slot, value) {
-  setSlider(cockpitEl(slot), ".lane-slider", ".lane-value", value);
+  const root = cockpitEl(slot);
+  setSlider(root, ".lane-slider", ".lane-value", value);
+  updateLaneVisual(root);
 }
 
 function collectLights(root) {
@@ -558,7 +692,22 @@ export function wireCockpit(slot) {
   });
 
   const laneSlider = q(".lane-slider");
-  laneSlider.addEventListener("input", () => { q(".lane-value").textContent = laneSlider.value; });
+  laneSlider.addEventListener("input", () => {
+    q(".lane-value").textContent = laneSlider.value;
+    updateLaneVisual(root);
+  });
+  // Boutons rapides de voie : règle l'offset puis envoie tout de suite.
+  q(".lane-quick").innerHTML = LANE_QUICK
+    .map((v) => `<button class="btn ghost" type="button" data-lane="${v}">${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v)}</button>`)
+    .join("");
+  q(".lane-quick").querySelectorAll("button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setCockpitLaneUI(slot, Number(btn.dataset.lane));
+      sendLane(slot).catch(toastError);
+    });
+  });
+  updateLaneVisual(root);
+  updateGaugeCmd(root);
   onClick(".btn-lane", () => sendLane(slot));
   onClick(".btn-lane-cancel", () => vehiclePost(requireSlot(slot), "cancel-lane"));
 
@@ -600,4 +749,6 @@ export function wireCockpit(slot) {
     updateFleetCount();
     toast(`Clavier → piste ${slot}`);
   });
+
+  startSpeedSampler();
 }

@@ -386,13 +386,15 @@ const HANDLERS = {
     state.track.currentSegment = msg.currentSegment ?? 0;
     state.track.startSegment = msg.startSegment ?? state.track.startSegment;
     if (msg.partCount) state.track.partCount = msg.partCount;
+    state.track.locUncertain = !!msg.locUncertain;
     setText("raceSegHint", state.track.currentSegment);
     if (msg.targetSpeed != null) setText("raceSpeedHint", msg.targetSpeed);
     logLine(
       msg.matched === false ? "err" : "in",
       `Bout ${msg.finishedSegment}→${msg.currentSegment} · ${msg.turn || "?"} @${msg.targetSpeed}` +
         (msg.matched === false ? " (bruité ≤1.3)" : "") +
-        (msg.resynced ? " · recalé sur la ligne de départ" : "")
+        (msg.resynced ? " · recalé START" : "") +
+        (msg.locUncertain ? " · position incertaine" : "")
     );
     renderTrackMap();
   },

@@ -7,19 +7,51 @@
 //   cockpit.js     pistes A/B, garage, feux, Hold, profils
 //   keyboard.js    conduite WASD
 //   track.js       circuit SVG, mapping, maps sauvegardées, course auto
-//   chrono.js      chronomètre manuel
+//   chrono.js      chronomètre manuel (+ écarts, miroirs data-chrono)
+//   charts.js      graphiques canvas (historique vitesse, profil de vitesse)
 
 import { api, dbg, post, vehiclePost } from "./api.js";
 import { stopChrono, wireChrono } from "./chrono.js";
 import {
-  loadSlots, panicAll, panicSlot, refreshAllCockpits, renderProfiles, requireSlot,
-  saveProfileFromSlot, updateHero, wireCockpit,
+  loadSlots, panicAll, panicSlot, redrawSpeedHistory, refreshAllCockpits, renderProfiles, requireSlot,
+  saveProfileFromSlot, setPilotFocus, updateHero, wireCockpit,
 } from "./cockpit.js";
 import { applySnapshot, autoBoot, connectWs, startStatePoll, wireConnection } from "./connection.js";
 import { wireKeyboard } from "./keyboard.js";
 import { SLOTS, state } from "./state.js";
-import { renderTrackMap, wireTrack } from "./track.js";
+import { renderSpeedProfile, renderTrackMap, wireTrack } from "./track.js";
 import { $, escapeHtml, logLine, toast, toastError, watchUserEditing } from "./ui.js";
+
+const CONFIG_TAB_KEY = "hyperdrive.configTab.v1";
+
+/** Sidebar Config : un seul panneau visible à la fois (mémorisé localement). */
+function setConfigTab(name) {
+  const tabs = [...document.querySelectorAll("[data-config-tab]")];
+  if (!tabs.some((b) => b.dataset.configTab === name)) name = "garage";
+  state.configTab = name;
+  tabs.forEach((b) => b.classList.toggle("is-active", b.dataset.configTab === name));
+  document.querySelectorAll("[data-config-panel]").forEach((p) => {
+    p.hidden = p.dataset.configPanel !== name;
+  });
+  try { localStorage.setItem(CONFIG_TAB_KEY, name); } catch { /* ignore */ }
+}
+
+function wireConfigSidebar() {
+  document.querySelectorAll("[data-config-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setConfigTab(btn.dataset.configTab));
+  });
+  let saved = "garage";
+  try { saved = localStorage.getItem(CONFIG_TAB_KEY) || "garage"; } catch { /* ignore */ }
+  setConfigTab(saved);
+}
+
+/** Sélecteur A / B / Double : choisit la piste affichée en Pilotage. */
+function wirePilotFocus() {
+  document.querySelectorAll(".veh-sel").forEach((btn) => {
+    btn.addEventListener("click", () => setPilotFocus(btn.dataset.slot));
+  });
+  setPilotFocus(state.slots.A || !state.slots.B ? "A" : "B");
+}
 
 function setView(name) {
   state.view = name;
@@ -31,12 +63,17 @@ function setView(name) {
     panel.classList.toggle("is-active", on);
     panel.hidden = !on;
   });
-  // Le circuit suit l'onglet : Course → dans la colonne Course ; sinon → Pilotage.
+  // Le circuit suit l'onglet : Course → #raceMapHost ; Pilotage → colonne centrale #pilotMapHost.
   const dock = $("mapPanel");
-  const host = name === "race" ? $("raceMapHost") : $("viewPilot");
+  const host = name === "race" ? $("raceMapHost") : $("pilotMapHost");
   if (dock && host && dock.parentElement !== host) host.appendChild(dock);
   dock?.classList.toggle("in-race", name === "race");
   if (name === "pilot" || name === "race") renderTrackMap();
+  // Les canvas n'ont une taille qu'une fois la vue visible
+  requestAnimationFrame(() => {
+    renderSpeedProfile();
+    redrawSpeedHistory();
+  });
 }
 
 function showDebugPath(logFile) {
@@ -136,6 +173,8 @@ async function boot() {
   wireChrono();
   wireConnection();
   wireGlobalButtons();
+  wireConfigSidebar();
+  wirePilotFocus();
   watchUserEditing(
     "mapPartCount", "mapSegIndex", "mapSegSpeed", "courseNameInput",
     "turnSpeedSlider", "preturnSpeedSlider", "straightMaxSlider", "lookaheadSlider",
