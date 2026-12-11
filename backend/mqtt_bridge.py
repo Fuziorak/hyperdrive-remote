@@ -56,6 +56,7 @@ MAPPING_SPEED = 500
 # ——— Évitement d'obstacles ———
 AVOID_LANE_OFFSET = 68.0  # voie extrême (mêmes valeurs que le cockpit : −68 gauche … +68 droite)
 AVOID_LANE_ACCEL = 1000
+_LANE_SHIFT_MAX = 100.0  # bornes du champ offset de l'intent lane (README du cours)
 # Feux : republication Hold moins fréquente que la vitesse (évite spam LED).
 _HOLD_LIGHTS_EVERY_N = 6
 
@@ -624,7 +625,7 @@ class MqttBridge:
         self._subscribe_vehicle(vehicle_id)
         self._race_last_cmd_speed = None
         self._race_light_mode = None
-        self._race_lane_offset = None
+        self._race_lane_offset = 0.0  # la voie de départ sert de « centre »
         out = self.track.start_race(vehicle_id)
         self._apply_race_plan(vehicle_id, out.get("plan") or self.track.race_speed_plan())
         self._apply_avoidance(vehicle_id)
@@ -632,26 +633,40 @@ class MqttBridge:
 
     def _apply_avoidance(self, vehicle_id: str) -> None:
         """Obstacle sur le bout courant ou le suivant → voie extrême du côté opposé.
-        Une fois l'obstacle passé (entrée dans le bout suivant), retour au centre."""
+        Une fois l'obstacle passé (entrée dans le bout suivant), retour au centre.
+
+        Le host prend `offsetFromCenter` (défaut 0) comme position actuelle de la voiture :
+        demander « offset 0 » sans le préciser ne la fait donc pas bouger. On envoie chaque
+        changement comme un déplacement depuis la position actuelle (offsetFromCenter = 0,
+        offset = cible − position), ce qui marche que `offset` soit absolu ou relatif."""
         plan = self.track.avoidance_plan()
         if plan:
-            offset = AVOID_LANE_OFFSET if plan["targetSide"] == "right" else -AVOID_LANE_OFFSET
+            target = AVOID_LANE_OFFSET if plan["targetSide"] == "right" else -AVOID_LANE_OFFSET
             event = {**plan, "action": "avoid"}
         elif self._race_lane_offset not in (None, 0.0):
-            # Plus d'obstacle devant : l'évitement est terminé → voie centrale.
-            offset = 0.0
+            # Plus d'obstacle devant : l'évitement est terminé → retour à la voie de départ.
+            target = 0.0
             event = {"action": "center"}
         else:
             return
-        if self._race_lane_offset == offset:
+        current = self._race_lane_offset or 0.0
+        if current == target:
             return
-        self._race_lane_offset = offset
+        shift = max(-_LANE_SHIFT_MAX, min(_LANE_SHIFT_MAX, target - current))
+        self._race_lane_offset = current + shift
         # Même convention que le cockpit : velocity = vitesse actuelle de la voiture.
         cfg = self._desired.get(vehicle_id) or {}
         velocity = int(self._race_last_cmd_speed or cfg.get("velocity") or 300)
-        self.set_lane(vehicle_id, offset=offset, velocity=max(100, velocity), acceleration=AVOID_LANE_ACCEL)
-        debug_log.info("race", "évitement", vehicleId=vehicle_id, offset=offset, **event)
-        self._emit({"type": "avoidance", "vehicleId": vehicle_id, "offset": offset, **event})
+        self.set_lane(
+            vehicle_id,
+            offset=shift,
+            velocity=max(100, velocity),
+            acceleration=AVOID_LANE_ACCEL,
+            offset_from_center=0.0,
+        )
+        info = {**event, "target": target, "shift": shift, "offset": self._race_lane_offset}
+        debug_log.info("race", "évitement", vehicleId=vehicle_id, **info)
+        self._emit({"type": "avoidance", "vehicleId": vehicle_id, **info})
 
     def stop_mapped_race(self) -> dict[str, Any]:
         vid = self.track.race_vehicle
