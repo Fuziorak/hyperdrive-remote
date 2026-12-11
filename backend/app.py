@@ -263,7 +263,7 @@ def api_lane(vehicle_id: str):
     orch.set_lane(
         vehicle_id,
         offset=float(data.get("offset", 0)),
-        velocity=int(data.get("velocity", 300)),
+        velocity=int(data.get("velocity", 500)),
         acceleration=int(data.get("acceleration", 800)),
         offset_from_center=data.get("offsetFromCenter"),
         manual=True,
