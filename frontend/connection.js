@@ -409,6 +409,28 @@ const HANDLERS = {
     refreshAllCockpitChrome();
   },
 
+  killswitch(msg) {
+    Object.assign(state.track, { raceActive: false, mapping: false, raceVehicle: null, mappingVehicle: null });
+    Object.keys(state.hold || {}).forEach((id) => { state.hold[id] = false; });
+    const who = (msg.vehicles || []).join(", ") || "—";
+    notify(`KILLSWITCH (${msg.source || "?"}) · vitesse 0`, "warn");
+    pushEvent(`Killswitch ${msg.source || ""} → ${who}`, "notify");
+    logLine("err", `KILLSWITCH reçu (source ${msg.source || "?"}) · ${who}`);
+    updateMappingProgressUI();
+    renderTrackMap();
+    refreshAllCockpitChrome();
+  },
+
+  killswitchArmed(msg) {
+    logLine(msg.armed ? "ok" : "err", `Killswitch ${msg.armed ? "armé" : "NON armé"} sur ${msg.vehicleId} (confirmé par le host)`);
+  },
+
+  avoidance(msg) {
+    const side = msg.obstacleSide === "left" ? "gauche" : "droite";
+    pushEvent(`Évitement : obstacle ${side} bout ${msg.obstacleSegment} → voie ${msg.offset > 0 ? "+" : ""}${msg.offset}`);
+    logLine("ok", `Évitement bout ${msg.obstacleSegment} (${side}) → offset ${msg.offset}`);
+  },
+
   mapStartSegment(msg) {
     state.track.startSegment = msg.startSegment ?? 0;
     state.track.currentSegment = msg.currentSegment ?? state.track.startSegment;

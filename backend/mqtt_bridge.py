@@ -6,11 +6,16 @@ Pont MQTT ↔ application (seul orchestrateur actif) — mêmes réglages que MQ
 - Événements MQTT entrants → état véhicules + TrackController (mapping / course).
 - Hold : republication périodique des consignes (broker partagé).
 - Détection des intents d'autres clients sur nos voitures (conflits).
+- Killswitch événementiel : chaque voiture commandée est abonnée (speedSubscription) au topic
+  RemoteControl/<ns>/E/vehicles/panic/# ; un seul événement sur ce topic l'arrête, quel que
+  soit l'émetteur (bouton STOP ALL, tools/killswitch.py, Last Will du broker si app.py meurt).
+- Évitement d'obstacles en course : changement de voie avant un bout marqué obstacle.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
@@ -37,6 +42,19 @@ _HOLD_MIN_HZ = 1.0
 _HOLD_MAX_HZ = 10.0
 # Conflits d'intents externes : alerte expire après N secondes sans nouveau conflit.
 _CONFLICT_TTL_S = 4.0
+# ——— Killswitch (cours : RemoteControl/+/E/vehicles/panic/# + speedSubscription) ———
+# Espace de noms stable (pas le callerId aléatoire) pour qu'un killswitch externe le connaisse.
+KILLSWITCH_NS = os.environ.get("HYPERDRIVE_KILLSWITCH_NS", "hyperdrive-remote")
+KILLSWITCH_TOPIC = f"RemoteControl/{KILLSWITCH_NS}/E/vehicles/panic"
+KILLSWITCH_FILTER = f"{KILLSWITCH_TOPIC}/#"  # « # » couvre aussi le topic parent
+# Message au format de l'intent « speed » (le host l'applique tel quel à chaque voiture abonnée).
+KILLSWITCH_MESSAGE = {"type": "speed", "payload": {"velocity": 0, "acceleration": 2000}}
+_KILLSWITCH_ECHO_S = 1.5
+# Vitesse de mapping (plafond appliqué même si le client demande plus).
+MAPPING_SPEED = 500
+# ——— Évitement d'obstacles ———
+AVOID_LANE_OFFSET = 68.0  # voie extrême (mêmes valeurs que le cockpit : −68 gauche … +68 droite)
+AVOID_LANE_ACCEL = 1000
 # Feux : republication Hold moins fréquente que la vitesse (évite spam LED).
 _HOLD_LIGHTS_EVERY_N = 6
 
@@ -104,6 +122,12 @@ class MqttBridge:
         self._race_last_cmd_speed: int | None = None
         self._race_light_mode: str | None = None
         self._map_strobe_timer: threading.Timer | None = None
+        # Killswitch : voitures abonnées au topic panic (par session MQTT) + confirmation host
+        self._killswitch_armed: set[str] = set()
+        self._killswitch_confirmed: set[str] = set()
+        self._killswitch_last: float = 0.0
+        # Évitement : voie actuellement demandée par la course (None = pas encore imposée)
+        self._race_lane_offset: float | None = None
         self._start_watchdog()
 
     # ----- public API used by app.py -----
@@ -164,6 +188,12 @@ class MqttBridge:
                 "conflicts": conflicts,
                 "desired": {k: dict(v) for k, v in self._desired.items()},
                 "vehicles": dict(self._vehicles),
+                "killswitch": {
+                    "topic": KILLSWITCH_TOPIC,
+                    "filter": KILLSWITCH_FILTER,
+                    "armed": sorted(self._killswitch_armed),
+                    "confirmed": sorted(self._killswitch_confirmed),
+                },
                 "track": self.track.snapshot(),
             }
 
@@ -306,6 +336,8 @@ class MqttBridge:
 
     def _publish_vehicle(self, vehicle_id: str, intent_type: str, payload: dict[str, Any]) -> None:
         """VehicleIntent sur Anki/Vehicles/U/{id}/I/{callerId}."""
+        # Toute voiture qu'on commande est d'abord branchée sur le killswitch.
+        self._arm_killswitch(vehicle_id)
         self._publish(
             f"Anki/Vehicles/U/{vehicle_id}/I/{self.caller_id}",
             {"type": intent_type, "payload": payload},
@@ -441,6 +473,60 @@ class MqttBridge:
             self.set_hold(vehicle_id, False)
         self.set_speed(vehicle_id, 0, 2000, manual=True)
 
+    # ----- killswitch -----
+
+    def _arm_killswitch(self, vehicle_id: str) -> None:
+        """Abonne la voiture (côté host) au topic panic : speedSubscription dynamique."""
+        if vehicle_id in self._killswitch_armed or not self._connected:
+            return
+        self._killswitch_armed.add(vehicle_id)
+        self._publish(
+            f"Anki/Vehicles/U/{vehicle_id}/I/{self.caller_id}",
+            {"type": "speedSubscription", "payload": {"topic": KILLSWITCH_FILTER, "subscribe": True}},
+        )
+        debug_log.info("mqtt", "killswitch armé", vehicleId=vehicle_id, topic=KILLSWITCH_FILTER)
+
+    def killswitch(self, source: str = "ui") -> dict[str, Any]:
+        """Publie l'événement panic (le host arrête toutes les voitures abonnées), puis applique
+        l'arrêt localement sans attendre l'écho du broker."""
+        published = True
+        try:
+            self._publish(f"{KILLSWITCH_TOPIC}/{source}", KILLSWITCH_MESSAGE)
+        except Exception as exc:
+            published = False
+            debug_log.warn("mqtt", "killswitch publish failed", error=str(exc))
+        stopped = self._on_killswitch(source, local=True)
+        return {"ok": True, "published": published, "topic": f"{KILLSWITCH_TOPIC}/{source}", "vehicles": stopped}
+
+    def _on_killswitch(self, source: str, *, local: bool = False) -> list[str]:
+        """Réaction d'app.py à l'événement panic : coupe course / mapping / Hold et renvoie
+        vitesse 0 en direct (secours si l'abonnement côté host n'est pas actif)."""
+        now = time.time()
+        if not local and now - self._killswitch_last < _KILLSWITCH_ECHO_S:
+            return []  # écho de notre propre publication
+        self._killswitch_last = now
+        if self.track.race_active:
+            self.track.stop_race()
+        if self.track.mapping:
+            self.track.stop_mapping(finalize=False)
+        self.track.latency_active = False
+        self._race_last_cmd_speed = None
+        self._race_light_mode = None
+        self._race_lane_offset = None
+        self._cancel_map_strobe()
+        vehicles = sorted(set(self._desired) | self._killswitch_armed)
+        for vid in vehicles:
+            if self._hold_enabled.get(vid):
+                self.set_hold(vid, False)
+            self._remember(vid, velocity=0, acceleration=2000)
+            try:
+                self._publish_speed(vid, 0, 2000)
+            except Exception:
+                pass
+        debug_log.warn("mqtt", "KILLSWITCH", origin=source, vehicles=vehicles)
+        self._emit({"type": "killswitch", "source": source, "vehicles": vehicles})
+        return vehicles
+
     def start_latency_test(self, vehicle_id: str, max_speed: int = 1000, accel: int = 2000) -> dict[str, Any]:
         self._subscribe_vehicle(vehicle_id)
         self.track.start_latency_test(vehicle_id)
@@ -450,14 +536,14 @@ class MqttBridge:
     def start_mapping(
         self,
         vehicle_id: str,
-        cruise_speed: int = 300,
+        cruise_speed: int = MAPPING_SPEED,
         part_count: int | None = None,
     ) -> dict[str, Any]:
         self._subscribe_vehicle(vehicle_id)
         self._cancel_map_strobe()
         # Tracking d'abord ; set_speed en manual=False pour ne pas couper le mapping.
         out = self.track.start_mapping(vehicle_id, part_count=part_count)
-        spd = max(0, min(300, int(cruise_speed)))
+        spd = max(0, min(MAPPING_SPEED, int(cruise_speed)))
         speed_ok = True
         speed_error = None
         try:
@@ -537,9 +623,28 @@ class MqttBridge:
         self._subscribe_vehicle(vehicle_id)
         self._race_last_cmd_speed = None
         self._race_light_mode = None
+        self._race_lane_offset = None
         out = self.track.start_race(vehicle_id)
         self._apply_race_plan(vehicle_id, out.get("plan") or self.track.race_speed_plan())
+        self._apply_avoidance(vehicle_id)
         return out
+
+    def _apply_avoidance(self, vehicle_id: str) -> None:
+        """Obstacle sur le bout courant ou le suivant → voie extrême du côté opposé.
+        La voiture reste ensuite sur cette voie jusqu'au prochain obstacle."""
+        plan = self.track.avoidance_plan()
+        if not plan:
+            return
+        offset = AVOID_LANE_OFFSET if plan["targetSide"] == "right" else -AVOID_LANE_OFFSET
+        if self._race_lane_offset == offset:
+            return
+        self._race_lane_offset = offset
+        # Même convention que le cockpit : velocity = vitesse actuelle de la voiture.
+        cfg = self._desired.get(vehicle_id) or {}
+        velocity = int(self._race_last_cmd_speed or cfg.get("velocity") or 300)
+        self.set_lane(vehicle_id, offset=offset, velocity=max(100, velocity), acceleration=AVOID_LANE_ACCEL)
+        debug_log.info("race", "évitement", vehicleId=vehicle_id, **plan, offset=offset)
+        self._emit({"type": "avoidance", "vehicleId": vehicle_id, "offset": offset, **plan})
 
     def stop_mapped_race(self) -> dict[str, Any]:
         vid = self.track.race_vehicle
@@ -643,6 +748,9 @@ class MqttBridge:
             clean_session=True,
             reconnect_on_failure=False,
         )
+        # Last Will : si app.py disparaît sans se déconnecter proprement (crash, Wi‑Fi perdu),
+        # le broker publie lui-même l'événement panic → toutes nos voitures s'arrêtent.
+        client.will_set(f"{KILLSWITCH_TOPIC}/lwt", json.dumps(KILLSWITCH_MESSAGE), qos=1, retain=False)
         # MQTT Explorer profile has username but NO password field → do not send empty password.
         if self.username:
             pw = self.password if self.password else None
@@ -794,6 +902,8 @@ class MqttBridge:
             f"Anki/Vehicles/U/{vehicle_id}/E/wheelDistance",
             f"Anki/Vehicles/U/{vehicle_id}/E/track",
             f"Anki/Vehicles/U/{vehicle_id}/E/#",
+            # Confirmation par le host des abonnements dynamiques (killswitch)
+            f"Anki/Vehicles/U/{vehicle_id}/S/DIT/speedSubscription",
         ]
         for t in patterns:
             client.subscribe(t, qos=1)
@@ -879,9 +989,13 @@ class MqttBridge:
             "Anki/Vehicles/U/+/E/track",
             # Intents d’autres clients (détection conflits) — callerId = dernier segment
             "Anki/Vehicles/U/+/I/+",
+            # Killswitch : app.py écoute aussi l'événement panic (quel que soit l'émetteur)
+            KILLSWITCH_FILTER,
         ]
 
     def _apply_subscriptions(self, client: mqtt.Client) -> None:
+        # Nouvelle session : ré-armer le killswitch des voitures au prochain intent.
+        self._killswitch_armed.clear()
         self._base_topics = self._base_subscribe_topics()
         for t in self._base_topics:
             client.subscribe(t, qos=1)
@@ -1008,6 +1122,24 @@ class MqttBridge:
 
     def _route(self, topic: str, payload: dict[str, Any]) -> None:
         parts = topic.split("/")
+
+        if topic == KILLSWITCH_TOPIC or topic.startswith(KILLSWITCH_TOPIC + "/"):
+            source = topic[len(KILLSWITCH_TOPIC) + 1:] or "mqtt"
+            self._on_killswitch(source)
+            return
+
+        # Confirmation host : Anki/Vehicles/U/{id}/S/DIT/speedSubscription = liste des filtres
+        if len(parts) == 7 and parts[4:] == ["S", "DIT", "speedSubscription"]:
+            vid = parts[3]
+            value = payload.get("value") if isinstance(payload, dict) else None
+            filters = value if isinstance(value, list) else [value]
+            armed = KILLSWITCH_FILTER in filters
+            if armed:
+                self._killswitch_confirmed.add(vid)
+            else:
+                self._killswitch_confirmed.discard(vid)
+            self._emit({"type": "killswitchArmed", "vehicleId": vid, "armed": armed, "filters": filters})
+            return
 
         if "discovered" in parts:
             try:
@@ -1178,6 +1310,7 @@ class MqttBridge:
                         segs = (self.track.map or {}).get("segments") or []
                         if segs:
                             self._apply_race_plan(vid, self.track.race_speed_plan())
+                            self._apply_avoidance(vid)
                     except Exception as exc:
                         debug_log.warn("mqtt", "race speed apply failed", error=str(exc))
             if changed and snap is not None and leaf in {

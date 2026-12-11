@@ -12,6 +12,8 @@ import {
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAP_W = 420;
 const MAP_H = 360;
+const MAPPING_SPEED = 500;
+const OBSTACLE_LABELS = { left: "à gauche", right: "à droite" };
 
 // ——— réglages de course (sliders) ———
 
@@ -367,9 +369,13 @@ function showSegmentPopover(seg) {
   pop.querySelectorAll("[data-turn]").forEach((b) => {
     b.classList.toggle("is-active", seg.turnLocked ? b.dataset.turn === seg.turn : b.dataset.turn === "auto");
   });
+  pop.querySelectorAll("[data-obstacle]").forEach((b) => {
+    b.classList.toggle("is-active", (seg.obstacle || "none") === b.dataset.obstacle);
+  });
   const flags = [];
   if (seg.turnLocked) flags.push("corrigé");
   if (seg.inferred) flags.push("déduit (trait perdu)");
+  if (seg.obstacle) flags.push(`obstacle ${OBSTACLE_LABELS[seg.obstacle]}`);
   if (seg.turnUncertain && !seg.turnLocked) flags.push("incertain");
   if (seg.matched === false) flags.push("écart tours");
   if (seg.lengthFlag === "short") flags.push("trop court");
@@ -589,6 +595,8 @@ export function renderTrackMap() {
     }
   });
 
+  drawObstacles(labels, segs, bounds, { canonical: useCanon, closed: useClosed });
+
   const cur = segs[t.currentSegment] || segs[0];
   const q = segmentMid(cur, bounds, { canonical: useCanon, closed: useClosed });
   car.setAttribute("cx", q.x);
@@ -611,6 +619,31 @@ export function renderTrackMap() {
   const idx = Number($("mapSegIndex").value) || 0;
   if (segs[idx]) setFieldValue("mapSegSpeed", segs[idx].maxSpeed ?? 700);
   renderSpeedProfile();
+}
+
+/** Obstacles : marqueur au milieu du bout, décalé du côté indiqué (sens de circulation). */
+function drawObstacles(layer, segs, bounds, opts) {
+  segs.forEach((seg) => {
+    if (!seg.obstacle) return;
+    const pts = segmentPoints(seg, opts);
+    const i = Math.floor(pts.length / 2);
+    const a = mapProject(pts[Math.max(0, i - 1)].x, pts[Math.max(0, i - 1)].y, bounds);
+    const b = mapProject(pts[Math.min(pts.length - 1, i + 1)].x, pts[Math.min(pts.length - 1, i + 1)].y, bounds);
+    const m = mapProject(pts[i].x, pts[i].y, bounds);
+    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const dx = (b.x - a.x) / len;
+    const dy = (b.y - a.y) / len;
+    // SVG (y vers le bas) : la gauche du sens de marche est (dy, −dx)
+    const sign = seg.obstacle === "left" ? 1 : -1;
+    const cx = m.x + sign * dy * 9;
+    const cy = m.y - sign * dx * 9;
+    const mark = svgEl("g", { class: "map-obstacle", transform: `translate(${cx.toFixed(1)} ${cy.toFixed(1)})` });
+    mark.appendChild(svgEl("polygon", { points: "0,-6 6,5 -6,5" }));
+    const title = svgEl("title", {});
+    title.textContent = `Obstacle ${OBSTACLE_LABELS[seg.obstacle]} · bout ${seg.id}`;
+    mark.appendChild(title);
+    layer.appendChild(mark);
+  });
 }
 
 /** Clic sur un segment : devient le départ tout de suite (pas de confirmation). */
@@ -700,7 +733,7 @@ export function wireTrack() {
       const id = requireSlot("A");
       const partCount = readPartCount();
       // Un seul appel atomique : garde le mapping actif même si le publish vitesse rate.
-      const data = await post("/api/track/mapping/start", { vehicleId: id, cruiseSpeed: 300, partCount });
+      const data = await post("/api/track/mapping/start", { vehicleId: id, cruiseSpeed: MAPPING_SPEED, partCount });
       resetMappingState();
       state.track.mapping = true;
       clearFieldDirty("mapPartCount");
@@ -708,7 +741,7 @@ export function wireTrack() {
       toast(
         data.speedOk === false
           ? `Mapping démarré (vitesse non publiée: ${data.speedError || "MQTT?"})`
-          : `Mapping démarré · ${partCountHint(partCount)} · 300 max`
+          : `Mapping démarré · ${partCountHint(partCount)} · ${MAPPING_SPEED} max`
       );
       logLine("ok", `Mapping ON ${id} · bouts=${partCountHint(partCount)}`);
     } catch (err) {
@@ -854,6 +887,26 @@ export function wireTrack() {
         const seg = data.track?.map?.segments?.[index];
         if (seg) showSegmentPopover(seg);
         toast(`Bout ${index} → ${btn.dataset.turn === "auto" ? "auto" : TURN_LABELS[btn.dataset.turn]} · ${turnSummaryText(data.track?.map)}`);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  });
+  // Obstacle au milieu du bout (gauche / droite dans le sens de circulation)
+  $("segPopover").querySelectorAll("[data-obstacle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const index = Number($("segPopover").dataset.segId);
+      if (Number.isNaN(index)) return;
+      try {
+        const data = await post("/api/track/segment-obstacle", { index, side: btn.dataset.obstacle });
+        applyTrackSnapshot(data.track);
+        const seg = data.track?.map?.segments?.[index];
+        if (seg) showSegmentPopover(seg);
+        toast(
+          btn.dataset.obstacle === "none"
+            ? `Bout ${index} : obstacle retiré`
+            : `Bout ${index} : obstacle ${OBSTACLE_LABELS[btn.dataset.obstacle]} → la voiture passera de l'autre côté`
+        );
       } catch (err) {
         toast(err.message);
       }

@@ -28,12 +28,48 @@ backend/track_map.py    TrackController : mapping 2 tours, géométrie, profil d
 backend/lights.py       canaux / effets / presets de feux
 backend/race_journal.py journal de course → logs/debug.log
 backend/debug_log.py    journal JSON lignes → logs/debug.log
-    │  MQTT publish / subscribe
+    │  MQTT publish / subscribe          (+ Last Will = événement panic si app.py meurt)
     ▼
 Broker du lab 10.42.0.1:1883 (user « Your_mom », mot de passe vide) — host id « hyperdrive »
-    ▼
-Host Anki Hyperdrive → voitures en Bluetooth
+    ▲                         ▼
+    │                   Host Anki Hyperdrive → voitures en Bluetooth
+    │
+tools/killswitch.py  (client MQTT indépendant : publie l'événement panic)
 ```
+
+### Killswitch sur le schéma MQTT
+
+Le killswitch suit le modèle du cours (README Hyperdrive, « dynamic intent providers ») : la commande d'arrêt n'est pas un appel direct à une voiture, c'est un **événement** sur un topic dont l'émetteur ne connaît ni les voitures ni app.py.
+
+```
+                 (1) armement, 1× par voiture et par session MQTT
+ app.py ──intent speedSubscription──▶ Anki/Vehicles/U/{id}/I/{callerId}
+          payload {topic: "RemoteControl/hyperdrive-remote/E/vehicles/panic/#", subscribe: true}
+                                         │
+                 host ◀──────────────────┘   confirme sur Anki/Vehicles/U/{id}/S/DIT/speedSubscription
+                                             (événement UI « killswitchArmed »)
+
+                 (2) déclenchement : n'importe quel émetteur
+ bouton STOP ALL (UI → POST /api/killswitch → app.py) ─┐
+ tools/killswitch.py (autre PC, app.py planté) ────────┼─▶ RemoteControl/hyperdrive-remote/E/vehicles/panic/<source>
+ Last Will du broker (app.py perd la connexion) ───────┘      {"type":"speed","payload":{"velocity":0,"acceleration":2000}}
+                                                                    │
+                       ┌────────────────────────────────────────────┤
+                       ▼                                            ▼
+     host : speed 0 sur chaque voiture abonnée     app.py (abonné au même filtre) : coupe course,
+                                                   mapping, Hold + speed 0 direct (secours)
+```
+
+Pourquoi c'est pertinent pour le cours (EDA) :
+
+- **Découplage** : l'émetteur ne fait que publier un événement ; le host et app.py y réagissent chacun de leur côté. Aucun appel direct, aucune liste de voitures dans le killswitch.
+- **Abonnement dynamique** (exigence « no hard-coding of subscriptions ») : c'est app.py, en orchestrateur, qui branche chaque voiture sur le topic panic via `speedSubscription`.
+- **Fail-safe** : grâce au *Last Will and Testament* MQTT, le broker publie lui-même l'événement si app.py disparaît (crash, Wi‑Fi coupé). Sans ça, une voiture garderait sa dernière vitesse.
+- **Plusieurs consommateurs** du même événement : le host (arrêt) et app.py (UI, course, Hold), sans couplage entre eux.
+
+Espace de noms : `hyperdrive-remote` (variable d'environnement `HYPERDRIVE_KILLSWITCH_NS`). Il est stable, contrairement au callerId aléatoire, pour qu'un killswitch externe puisse le viser. Seules les voitures **commandées** par app.py sont armées, jamais celles des autres groupes.
+
+À vérifier au lab avec MQTT Explorer : l'apparition de notre filtre dans `S/DIT/speedSubscription` et l'arrêt effectif par le host. Le README du cours ne précise pas si le message sur le topic doit être l'intent complet (`{type, payload}`) ou le seul `payload`. Le code envoie l'intent complet. app.py renvoie de toute façon vitesse 0 en direct tant qu'il tourne.
 
 `MqttBridge` est le seul orchestrateur. L'ancien `orchestrator.py` (une première version jamais branchée) a été supprimé ; seules ses constantes de feux ont été gardées, dans `lights.py`.
 
@@ -88,6 +124,8 @@ Le caller ID est généré au démarrage (`rc-xxxxxxxx`) et affiché dans l'UI.
 | lane | idem | `{"type":"lane","payload":{"velocity","acceleration","offset"(±68)[,"offsetFromCenter"]}}` |
 | cancelLane | idem | `{"type":"cancelLane","payload":{"value":true}}` |
 | lights | idem | `{"type":"lights","payload":{<canal>:{effect,start,end,frequency}}}` |
+| speedSubscription (killswitch) | idem | `{"type":"speedSubscription","payload":{"topic":"RemoteControl/<ns>/E/vehicles/panic/#","subscribe":true}}` |
+| événement panic | `RemoteControl/<ns>/E/vehicles/panic/<source>` | `{"type":"speed","payload":{"velocity":0,"acceleration":2000}}` (aussi Last Will, source `lwt`) |
 
 - Canaux : `frontGreen`, `frontRed`, `tail`, `engineRed`, `engineGreen`, `engineBlue`.
 - Effets : `off`, `steady`, `fade`, `pulse`, `flash`, `strobe`.
@@ -113,9 +151,11 @@ Les erreurs renvoient `{"ok": false, "error": "..."}` avec le code HTTP 400. Les
 | POST | `/api/vehicles/manual` | ajout d'un ID à la main |
 | POST | `/api/vehicles/<id>/connect` · `speed` · `lane` · `cancel-lane` · `lights` · `panic` · `assert` · `hold` | commandes véhicule |
 | POST | `/api/hold/hz` | fréquence du Hold |
+| POST | `/api/killswitch` | `{source}` : publie l'événement panic (STOP ALL) |
 | POST | `/api/track/latency` | test de latence |
 | POST | `/api/track/mapping/start` · `/stop` | mapping |
 | POST | `/api/track/start-segment` · `segment-speed` · `segment-turn` · `part-count` · `rebuild` | réglages de la map (`segment-turn` = corriger droit/gauche/droite) |
+| POST | `/api/track/segment-obstacle` | `{index, side: left\|right\|none}` : obstacle au milieu du bout |
 | POST | `/api/track/race/settings` | `{straightMaxSpeed, turnSpeed, preturnSpeed, lookaheadSegments}` (champs optionnels) |
 | POST | `/api/track/race/start` · `/stop` | course auto |
 | GET / POST | `/api/track/courses`, `/courses/save` · `load` · `delete` | bibliothèque |
@@ -206,6 +246,8 @@ Commandes envoyées :
 - STOP de course : feux éteints + panic.
 
 Le champ « vitesse max » par segment (réglages avancés) n'est qu'une annotation affichée dans la popup : il **n'influence pas** le profil de course.
+
+**Évitement d'obstacles** : un clic sur un bout puis « Obstacle ◀ Gauche / Droite ▶ » enregistre `segments[i].obstacle`. L'obstacle est au milieu du bout, côté gauche ou droit **dans le sens de circulation**. Il est sauvegardé avec la course et dessiné en triangle rouge. En course, dès que la voiture entre dans le bout qui précède l'obstacle (ou dans le bout de l'obstacle si ce trait a été manqué), `avoidance_plan` renvoie le côté opposé. Le bridge envoie alors un intent `lane` vers la voie extrême de ce côté (offset −68 = gauche, +68 = droite, comme le cockpit), une seule fois par changement. La voiture reste ensuite sur cette voie jusqu'au prochain obstacle (événement WS `avoidance`, `mapPosition.avoid`).
 
 **Priorité au cockpit** : toute commande manuelle (STOP, vitesse, voie) appelle `yield_to_manual`, qui coupe la course, le mapping et le test de latence de ce véhicule.
 

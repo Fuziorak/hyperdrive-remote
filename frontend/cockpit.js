@@ -1,7 +1,7 @@
 // Pistes A/B : garage, cockpits (vitesse, voie, feux, Hold), profils,
 // jauge SVG + télémétrie latérale, sélecteur double de véhicule, focus de pilotage.
 
-import { vehiclePost } from "./api.js";
+import { post, vehiclePost } from "./api.js";
 import { SeriesBuffer, drawSpeedHistory } from "./charts.js";
 import { applySnapshot } from "./connection.js";
 import {
@@ -544,15 +544,20 @@ export async function panicSlot(slot, vehicleId) {
   await vehiclePost(vehicleId, "panic");
 }
 
+/** STOP ALL = killswitch événementiel : un seul événement MQTT (topic panic) arrête toutes
+ *  les voitures abonnées ; le serveur coupe aussi course / mapping / Hold. */
 export async function panicAll() {
-  const ids = assignedIds();
-  if (!ids.length) {
-    toast("Aucun véhicule assigné");
-    return;
-  }
-  await Promise.all(ids.map((id) => vehiclePost(id, "panic").catch((err) => logLine("err", err.message))));
   SLOTS.forEach((slot) => setCockpitSpeedUI(slot, 0));
-  toast("STOP ALL");
+  try {
+    const data = await post("/api/killswitch", { source: "ui" });
+    toast(data.published ? "KILLSWITCH envoyé" : "KILLSWITCH local (MQTT hors ligne)");
+  } catch (err) {
+    // Secours : arrêt voiture par voiture
+    logLine("err", `killswitch: ${err.message}`);
+    const ids = assignedIds();
+    await Promise.all(ids.map((id) => vehiclePost(id, "panic").catch((e) => logLine("err", e.message))));
+    toast("STOP ALL (secours)");
+  }
 }
 
 // ——— profils ———

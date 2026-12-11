@@ -625,6 +625,11 @@ input[type="range"]:focus-visible { outline-offset: 0; }
 .leg-locked::before { background: repeating-linear-gradient(90deg, #8294ad 0 4px, transparent 4px 6px); }
 .leg-uncertain::before { background: #fbbf24; }
 .leg-mismatch::before { background: #fb7185; }
+.leg-obstacle::before { background: #ef4444; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.map-obstacle polygon { fill: #ef4444; stroke: #fff; stroke-width: 1.2; }
+.map-obstacle { pointer-events: auto; cursor: help; }
+.seg-obstacle-btns .btn.is-active { border-color: #ef4444; color: #fecaca; }
+.seg-row-label { font-size: 11px; opacity: 0.7; align-self: center; margin-right: 2px; }
 .leg-inferred::before { background: repeating-linear-gradient(90deg, #8294ad 0 2px, transparent 2px 5px); }
 .leg-aberrant::before { background: #f97316; }
 

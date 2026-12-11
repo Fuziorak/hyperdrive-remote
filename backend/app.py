@@ -21,7 +21,7 @@ from flask_sock import Sock
 import debug_log
 import race_journal
 from lights import LIGHT_CHANNELS, LIGHT_EFFECTS, LIGHT_PRESETS
-from mqtt_bridge import MqttBridge
+from mqtt_bridge import MAPPING_SPEED, MqttBridge
 
 HOST = "127.0.0.1"
 PORT = 5050
@@ -44,7 +44,7 @@ _LOGGED_EVENTS = frozenset(
         "mappingStopped", "mappingCleared", "mappingProgress", "mappingLapClosed",
         "mappingCelebrate", "raceSpeedsSet", "latencyResult", "raceStarted", "raceStopped",
         "mapPosition", "mapStartSegment", "mapUpdated", "courseSaved", "courseLoaded",
-        "courseDeleted", "manualOverride", "intentConflict",
+        "courseDeleted", "manualOverride", "intentConflict", "killswitch", "killswitchArmed", "avoidance",
     }
 )
 # Requêtes trop fréquentes pour être journalisées (poll UI, breadcrumbs).
@@ -296,6 +296,13 @@ def api_panic(vehicle_id: str):
     return _with_track()
 
 
+@app.post("/api/killswitch")
+@api_errors
+def api_killswitch():
+    """STOP ALL événementiel : publie l'événement panic sur le broker (voir mqtt_bridge)."""
+    return _with_track(orch.killswitch(str(_body().get("source") or "ui")))
+
+
 @app.post("/api/vehicles/<vehicle_id>/assert")
 @api_errors
 def api_assert(vehicle_id: str):
@@ -341,7 +348,7 @@ def api_track_mapping_start():
     part_count = data.get("partCount")
     out = orch.start_mapping(
         _required(data, "vehicleId", "vehicleId"),
-        cruise_speed=int(data.get("cruiseSpeed", 300)),
+        cruise_speed=int(data.get("cruiseSpeed", MAPPING_SPEED)),
         part_count=int(part_count) if part_count is not None else None,
     )
     return _with_track(out)
@@ -376,6 +383,19 @@ def api_track_segment_turn():
     turn = data.get("turn")
     return _with_track(
         orch.track.set_segment_turn(int(data.get("index", 0)), None if turn in (None, "auto") else str(turn))
+    )
+
+
+@app.post("/api/track/segment-obstacle")
+@api_errors
+def api_track_segment_obstacle():
+    """Obstacle au milieu d'un bout : {"index", "side": "left"|"right"|"none"}."""
+    data = _body()
+    side = data.get("side")
+    return _with_track(
+        orch.track.set_segment_obstacle(
+            int(data.get("index", 0)), None if side in (None, "none", "") else str(side)
+        )
     )
 
 

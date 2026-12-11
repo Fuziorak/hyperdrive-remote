@@ -456,6 +456,7 @@
               <span class="leg-start">départ</span>
               <span class="leg-line">ligne de départ</span>
               <span class="leg-locked">corrigé</span>
+              <span class="leg-obstacle">obstacle</span>
               <span class="leg-inferred" title="Virage ajouté pour refermer la boucle : le host a perdu ce trait">déduit</span>
               <span class="leg-uncertain">incertain</span>
               <span class="leg-mismatch">écart tours</span>
@@ -486,6 +487,12 @@
               <button type="button" class="btn ghost tiny" data-turn="right">↱ Droite</button>
               <button type="button" class="btn ghost tiny" data-turn="intersection">✕ Croisement</button>
               <button type="button" class="btn ghost tiny" data-turn="auto">Auto</button>
+            </div>
+            <div class="btn-row tight seg-obstacle-btns" title="Obstacle au milieu de ce bout (sens de circulation) : en course, la voiture passe sur la voie opposée">
+              <span class="seg-row-label">Obstacle</span>
+              <button type="button" class="btn ghost tiny" data-obstacle="left">◀ Gauche</button>
+              <button type="button" class="btn ghost tiny" data-obstacle="right">Droite ▶</button>
+              <button type="button" class="btn ghost tiny" data-obstacle="none">Aucun</button>
             </div>
             <div class="btn-row tight">
               <button type="button" class="btn primary tiny" id="btnSegSetStart" hidden>Départ ici</button>

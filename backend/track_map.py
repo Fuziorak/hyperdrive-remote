@@ -114,6 +114,10 @@ _DEFAULT_LOOKAHEAD = 1
 _STRAIGHT_LIKE = frozenset({"straight", "intersection"})
 _TURN_TYPES = frozenset({"left", "right"})
 _MANUAL_TURN_TYPES = frozenset({"straight", "left", "right", "intersection"})
+# Obstacle posé au milieu d'un bout, côté gauche / droit dans le sens de circulation.
+_OBSTACLE_SIDES = frozenset({"left", "right"})
+# On change de voie en entrant dans le bout qui précède l'obstacle (N bouts d'avance).
+_AVOID_LOOKAHEAD = 1
 
 _ROOT = Path(__file__).resolve().parent.parent
 # Map active (reprise au redémarrage) + pointeur vers la dernière course nommée.
@@ -1251,6 +1255,7 @@ _SEGMENT_KEEP_KEYS = (
     "left", "right", "maxSpeed", "turn", "turnLocked", "lap1", "lap2", "matched", "confidence",
     "startLine", "piece", "startPieceGroup", "turnUncertain",
     "trackId", "trackLocation", "pieceKind", "turnConflict", "mergeMode", "inferred",
+    "obstacle",
 )
 
 
@@ -1675,6 +1680,10 @@ class TrackController:
             keep_name = self.map.get("name")
             keep_saved = self.map.get("savedAt")
             keep_start = self.map.get("startSegment", self.start_segment)
+            keep_obstacles = {
+                i: seg["obstacle"] for i, seg in enumerate(self.map["segments"]) if seg.get("obstacle")
+            }
+            keep_count = len(self.map["segments"])
             def _lap_load(src: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 rows = []
                 for i, s in enumerate(src):
@@ -1695,6 +1704,9 @@ class TrackController:
             self._lap1 = _lap_load(lap1)
             self._lap2 = _lap_load(lap2)
             self._finalize_map()
+            if keep_obstacles and len(self.map.get("segments") or []) == keep_count:
+                for i, side in keep_obstacles.items():
+                    self.map["segments"][i]["obstacle"] = side
             if keep_name is not None:
                 self.map["name"] = keep_name
             if keep_saved is not None:
@@ -1731,6 +1743,46 @@ class TrackController:
         self._save_map()
         self._emit({"type": "mapUpdated", "map": self.map})
         return {"ok": True, "map": self.map}
+
+    def set_segment_obstacle(self, index: int, side: str | None) -> dict[str, Any]:
+        """Obstacle au milieu d'un bout : "left" / "right" (sens de circulation) ou None."""
+        if not self.map or not self.map.get("segments"):
+            raise RuntimeError("Aucune map chargée")
+        if side is not None and side not in _OBSTACLE_SIDES:
+            raise ValueError("side doit valoir left, right ou none")
+        segs = self.map["segments"]
+        seg = segs[int(index) % len(segs)]
+        if side is None:
+            seg.pop("obstacle", None)
+        else:
+            seg["obstacle"] = side
+        self._save_map()
+        self._emit({"type": "mapUpdated", "map": self.map})
+        return {"ok": True, "map": self.map, "obstacles": self.obstacles()}
+
+    def obstacles(self) -> list[dict[str, Any]]:
+        segs = (self.map or {}).get("segments") or []
+        return [{"index": i, "side": s["obstacle"]} for i, s in enumerate(segs) if s.get("obstacle")]
+
+    def avoidance_plan(self, index: int | None = None) -> dict[str, Any] | None:
+        """Prochain obstacle à éviter depuis le bout `index` (celui où la voiture entre) :
+        bout courant ou jusqu'à _AVOID_LOOKAHEAD bouts devant. Retourne le côté à rejoindre."""
+        segs = (self.map or {}).get("segments") or []
+        if not segs:
+            return None
+        n = len(segs)
+        cur = self.current_segment if index is None else int(index)
+        for ahead in range(0, _AVOID_LOOKAHEAD + 1):
+            j = (cur + ahead) % n
+            side = segs[j].get("obstacle")
+            if side in _OBSTACLE_SIDES:
+                return {
+                    "obstacleSegment": j,
+                    "obstacleSide": side,
+                    "targetSide": "right" if side == "left" else "left",
+                    "segmentsAhead": ahead,
+                }
+        return None
 
     def _progress_event(self, vehicle_id: str, sample: dict[str, Any], **extra: Any) -> dict[str, Any]:
         bout_id = int(sample.get("id", self.current_segment))
@@ -2340,6 +2392,7 @@ class TrackController:
                 "turn": nxt.get("turn"),
                 "matched": matched,
                 "resynced": bool(loc.get("resynced")),
+                "avoid": self.avoidance_plan(self.current_segment),
                 "locUncertain": self._loc_uncertain,
                 "locMethod": loc.get("method"),
                 "locHypotheses": loc.get("hypotheses"),

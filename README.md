@@ -54,10 +54,12 @@ L'interface a trois vues.
 - Une bannière s'affiche si un autre appareil du broker commande la même voiture.
 
 **Course**
-- **Mapper** (piste officielle Anki Overdrive) : la voiture de la piste A fait 2 tours à 300 max. Laisse **Nombre de bouts = 0 (auto)** : le tour se ferme au 2ᵉ passage sur la ligne de départ. Sinon, indique le nombre de traits par tour (la pièce départ/arrivée compte pour 2). Ensuite, **Sauver** la map sous un nom.
+- **Mapper** (piste officielle Anki Overdrive) : la voiture de la piste A fait 2 tours à 500 max. Laisse **Nombre de bouts = 0 (auto)** : le tour se ferme au 2ᵉ passage sur la ligne de départ. Sinon, indique le nombre de traits par tour (la pièce départ/arrivée compte pour 2). Ensuite, **Sauver** la map sous un nom.
 - Les pièces sont reconnues par leurs longueurs (droit ≈ 55 cm, virages = quarts de cercle officiels). Si le host a perdu un trait, le virage manquant est **déduit** pour refermer la boucle (pointillés fins) et le mapping fait un 2ᵉ tour pour confirmer.
 - Le statut du circuit fait le bilan des virages (ex. `7 D / 3 G ✓ · 1 déduit`). Une boucle fermée fait 360°. Si un ⚠ s'affiche, la voiture a mal lu une pièce : clique-la sur le circuit et corrige-la (Droit / ↰ Gauche / ↱ Droite ; Auto annule la correction). Les pièces corrigées apparaissent en pointillés.
 - **Course map** : choisis une map sauvegardée, règle les vitesses (droits / bout avant virage / virages / nombre de bouts freinés), puis **Lancer**. Clique un segment du circuit pour choisir le départ.
+- **Obstacles** : clique un bout du circuit, puis Obstacle ◀ Gauche / Droite ▶ (Aucun pour retirer). L'obstacle est au milieu du bout, dans le sens de circulation, et apparaît en triangle rouge. En course, la voiture passe sur la voie extrême opposée un bout avant l'obstacle.
+- **STOP ALL** = killswitch MQTT : un seul événement `RemoteControl/hyperdrive-remote/E/vehicles/panic/…` arrête toutes les voitures commandées (le host y a abonné chaque voiture). Il marche aussi depuis un autre PC avec `python tools/killswitch.py` (`--loop` : Entrée = arrêt), et automatiquement si app.py plante (Last Will MQTT).
 - En course, la position se recale automatiquement à chaque passage sur la ligne de départ (trait perdu ou départ mal choisi).
 - Toute commande manuelle (vitesse, voie, STOP) reprend immédiatement la main sur la course ou le mapping.
 - Le chronomètre (Départ / Tour / Fin / Reset) est manuel.
@@ -74,13 +76,15 @@ frontend/   index.html, styles.css, modules JS (main.js = point d'entrée)
 maps/       map active (track.json) + last_course.txt
 courses/    maps sauvegardées (<nom>.json)
 launchers/  lanceurs Windows (.vbs/.bat/.ps1) et macOS (.command)
-tools/      test_mqtt.py
+tools/      test_mqtt.py, killswitch.py (arrêt d'urgence indépendant d'app.py)
 docs/       ARCHITECTURE.md
 logs/       debug.log (généré, non versionné)
 ```
 
 ```
 Navigateur ⇄ HTTP + WebSocket ⇄ backend/app.py ⇄ MqttBridge (+ TrackController) ⇄ MQTT ⇄ Host Hyperdrive → voitures
+                                                                                   ▲
+                   tools/killswitch.py / STOP ALL / Last Will ── événement panic ──┘
 ```
 
 Détails (topics, payloads, API, algorithmes de mapping et de course) : [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
