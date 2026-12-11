@@ -426,6 +426,11 @@ const HANDLERS = {
   },
 
   avoidance(msg) {
+    if (msg.action === "center") {
+      pushEvent("Évitement terminé → retour au centre");
+      logLine("ok", "Obstacle passé → voie centrale (offset 0)");
+      return;
+    }
     const side = msg.obstacleSide === "left" ? "gauche" : "droite";
     pushEvent(`Évitement : obstacle ${side} bout ${msg.obstacleSegment} → voie ${msg.offset > 0 ? "+" : ""}${msg.offset}`);
     logLine("ok", `Évitement bout ${msg.obstacleSegment} (${side}) → offset ${msg.offset}`);

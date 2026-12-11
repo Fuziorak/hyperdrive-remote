@@ -9,7 +9,8 @@ Pont MQTT ↔ application (seul orchestrateur actif) — mêmes réglages que MQ
 - Killswitch événementiel : chaque voiture commandée est abonnée (speedSubscription) au topic
   RemoteControl/<ns>/E/vehicles/panic/# ; un seul événement sur ce topic l'arrête, quel que
   soit l'émetteur (bouton STOP ALL, tools/killswitch.py, Last Will du broker si app.py meurt).
-- Évitement d'obstacles en course : changement de voie avant un bout marqué obstacle.
+- Évitement d'obstacles en course : changement de voie avant un bout marqué obstacle,
+  retour au centre en entrant dans le bout suivant.
 """
 
 from __future__ import annotations
@@ -631,11 +632,17 @@ class MqttBridge:
 
     def _apply_avoidance(self, vehicle_id: str) -> None:
         """Obstacle sur le bout courant ou le suivant → voie extrême du côté opposé.
-        La voiture reste ensuite sur cette voie jusqu'au prochain obstacle."""
+        Une fois l'obstacle passé (entrée dans le bout suivant), retour au centre."""
         plan = self.track.avoidance_plan()
-        if not plan:
+        if plan:
+            offset = AVOID_LANE_OFFSET if plan["targetSide"] == "right" else -AVOID_LANE_OFFSET
+            event = {**plan, "action": "avoid"}
+        elif self._race_lane_offset not in (None, 0.0):
+            # Plus d'obstacle devant : l'évitement est terminé → voie centrale.
+            offset = 0.0
+            event = {"action": "center"}
+        else:
             return
-        offset = AVOID_LANE_OFFSET if plan["targetSide"] == "right" else -AVOID_LANE_OFFSET
         if self._race_lane_offset == offset:
             return
         self._race_lane_offset = offset
@@ -643,8 +650,8 @@ class MqttBridge:
         cfg = self._desired.get(vehicle_id) or {}
         velocity = int(self._race_last_cmd_speed or cfg.get("velocity") or 300)
         self.set_lane(vehicle_id, offset=offset, velocity=max(100, velocity), acceleration=AVOID_LANE_ACCEL)
-        debug_log.info("race", "évitement", vehicleId=vehicle_id, **plan, offset=offset)
-        self._emit({"type": "avoidance", "vehicleId": vehicle_id, "offset": offset, **plan})
+        debug_log.info("race", "évitement", vehicleId=vehicle_id, offset=offset, **event)
+        self._emit({"type": "avoidance", "vehicleId": vehicle_id, "offset": offset, **event})
 
     def stop_mapped_race(self) -> dict[str, Any]:
         vid = self.track.race_vehicle
