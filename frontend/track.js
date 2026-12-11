@@ -313,9 +313,11 @@ function turnSummaryText(map) {
   const s = map?.turnSummary;
   if (!s) return "virages ?";
   const x = s.intersections ? ` · ${s.intersections}✕` : "";
+  const inferred = map?.inferredPieces?.inferred || 0;
+  const inf = inferred ? ` · ${inferred} déduit${inferred > 1 ? "s" : ""}` : "";
   const base = `${s.rights} D / ${s.lefts} G${x}`;
   return s.closed
-    ? `${base} ✓`
+    ? `${base} ✓${inf}`
     : `${base} = ${Math.abs(s.netQuarters) * 90}° ≠ 360° ⚠ corrige un bout (clic)`;
 }
 
@@ -344,6 +346,7 @@ function segmentNeedsAttention(seg) {
   return !!(
     (seg.turnUncertain && !seg.turnLocked) ||
     seg.matched === false ||
+    seg.inferred ||
     seg.lengthFlag
   );
 }
@@ -366,6 +369,7 @@ function showSegmentPopover(seg) {
   });
   const flags = [];
   if (seg.turnLocked) flags.push("corrigé");
+  if (seg.inferred) flags.push("déduit (trait perdu)");
   if (seg.turnUncertain && !seg.turnLocked) flags.push("incertain");
   if (seg.matched === false) flags.push("écart tours");
   if (seg.lengthFlag === "short") flags.push("trop court");
@@ -558,7 +562,8 @@ export function renderTrackMap() {
     if (seg.turnLocked) line.classList.add("is-locked");
     if (seg.startLine) line.classList.add("is-start-line");
     if (seg.piece === "start") line.classList.add("is-start-piece");
-    if (seg.turnUncertain && !seg.turnLocked) line.classList.add("is-uncertain");
+    if (seg.inferred && !seg.turnLocked) line.classList.add("is-inferred");
+    else if (seg.turnUncertain && !seg.turnLocked) line.classList.add("is-uncertain");
     if (seg.matched === false) line.classList.add("is-mismatch");
     if (seg.lengthFlag) line.classList.add("is-aberrant");
     line.addEventListener("click", () => {

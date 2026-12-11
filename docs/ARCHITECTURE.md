@@ -172,7 +172,12 @@ Algorithme :
    - `partCount = 0` (**auto**, par défaut) : le tour se ferme au 2ᵉ passage sur la ligne de départ. Le tour est recadré pour que le bout 0 soit la pièce juste après la ligne.
    - `partCount = N` : le tour se ferme après exactement N traits.
 3. **Tour 2** : N mesures, comparées une à une au tour 1 (confiance 0–1, `matched`), puis fusion (moyenne L/R).
-4. **Classification** : un bout est « droit » si |L−R|/moyenne < 0,12, sinon un virage (sens = signe de L−R).
+4. **Classification par longueurs de pièces** (sur le tour entier, plus de seuil trait par trait) :
+   - la ligne 22/22 et le trait ~33 cm qui la précède forment la pièce START ;
+   - chaque autre trait (roue G, roue D) prend la pièce officielle la plus proche : droit ≈ 55/55, virage droite, virage gauche ;
+   - un virage est un quart de cercle. Sur une voie donnée, virage D + virage G ≈ 86 cm (π × 27,5) et l'écart roue extérieure / intérieure est le même. Seuls inconnus : la voie et cet écart, ajustés sur tout le tour (`map.classification`).
+   - `trackID` (MQTT `E/track`) n'est plus qu'une annotation (`pieceKind`).
+4 bis. **Traits perdus** : le host perd parfois un trait, surtout dans une suite de virages identiques. Sur les essais du lab, le même circuit donnait 3, 2 ou 1 virage dans le bloc du milieu. Si le bilan n'atteint pas ±4 quarts (ou 0), on ajoute le minimum de virages (3 max) à l'endroit qui referme le mieux le tracé (`inferred: true`, pointillés « déduit » dans l'UI, `map.inferredPieces`). Une carte avec pièces déduites doit être confirmée par un 2ᵉ tour avant l'arrêt du mapping. Rejoués, les tests 3, 4, 5 et 7 donnent tous le même circuit : 7 D / 3 G, 2 croisements, écart de fermeture ≈ 5 cm.
 5. **Dessin idéalisé** : un droit garde sa longueur mesurée ; un virage est une pièce officielle de 90° (rayon 28 cm, arc ≈ 44 cm, comme mesuré). L'écart de fermeture éventuel est réparti le long du tracé.
 6. **Bilan** `turnSummary` : une boucle fermée fait ±4 quarts de tour nets (0 pour un circuit en 8). Sinon l'UI affiche ⚠.
 7. **Correction manuelle** : `POST /api/track/segment-turn {index, turn: straight|left|right|auto}`. Le bout est marqué `turnLocked` et « Recalculer » le conserve.
@@ -192,7 +197,7 @@ Le profil de vitesse est **calculé une fois** à partir de la map et de quatre 
 - **bout(s) avant virage** (`lookaheadSegments` = 0–3 bouts droits) : `preturnSpeed` ;
 - **virages** (bouts consécutifs tournant dans le même sens) : `turnSpeed`, fixe, sans accélération dans le virage.
 
-À chaque `wheelDistance`, la voiture passe au bout suivant (tolérance 1,3) et reçoit la vitesse d'entrée de ce bout. Si le trait est celui de la ligne de départ (22/22), la position est **recalée** sur ce bout (`mapPosition.resynced`), ce qui corrige un trait perdu ou un mauvais segment de départ une fois par tour.
+À chaque `wheelDistance`, le trait est reconnu par longueurs (droit / virage D / G) puis placé sur la map : le type de pièce prime, la proximité (bout suivant, +2, +3) départage, et un virage déduit peut être sauté sans pénalité. La voiture reçoit la vitesse d'entrée du bout suivant. Si le trait est celui de la ligne de départ (22/22), la position est **recalée** sur ce bout (`mapPosition.resynced`), ce qui corrige un trait perdu ou un mauvais segment de départ une fois par tour.
 
 Commandes envoyées :
 

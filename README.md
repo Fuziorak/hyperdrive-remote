@@ -55,7 +55,8 @@ L'interface a trois vues.
 
 **Course**
 - **Mapper** (piste officielle Anki Overdrive) : la voiture de la piste A fait 2 tours à 300 max. Laisse **Nombre de bouts = 0 (auto)** : le tour se ferme au 2ᵉ passage sur la ligne de départ. Sinon, indique le nombre de traits par tour (la pièce départ/arrivée compte pour 2). Ensuite, **Sauver** la map sous un nom.
-- Le statut du circuit fait le bilan des virages (ex. `6 D / 2 G ✓`). Une boucle fermée fait 360°. Si un ⚠ s'affiche, la voiture a mal lu une pièce : clique-la sur le circuit et corrige-la (Droit / ↰ Gauche / ↱ Droite ; Auto annule la correction). Les pièces corrigées apparaissent en pointillés.
+- Les pièces sont reconnues par leurs longueurs (droit ≈ 55 cm, virages = quarts de cercle officiels). Si le host a perdu un trait, le virage manquant est **déduit** pour refermer la boucle (pointillés fins) et le mapping fait un 2ᵉ tour pour confirmer.
+- Le statut du circuit fait le bilan des virages (ex. `7 D / 3 G ✓ · 1 déduit`). Une boucle fermée fait 360°. Si un ⚠ s'affiche, la voiture a mal lu une pièce : clique-la sur le circuit et corrige-la (Droit / ↰ Gauche / ↱ Droite ; Auto annule la correction). Les pièces corrigées apparaissent en pointillés.
 - **Course map** : choisis une map sauvegardée, règle les vitesses (droits / bout avant virage / virages / nombre de bouts freinés), puis **Lancer**. Clique un segment du circuit pour choisir le départ.
 - En course, la position se recale automatiquement à chaque passage sur la ligne de départ (trait perdu ou départ mal choisi).
 - Toute commande manuelle (vitesse, voie, STOP) reprend immédiatement la main sur la course ou le mapping.

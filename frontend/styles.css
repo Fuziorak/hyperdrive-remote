@@ -588,6 +588,7 @@ input[type="range"]:focus-visible { outline-offset: 0; }
 .map-seg.is-start-piece { filter: drop-shadow(0 0 3px rgba(242, 245, 249, 0.35)); }
 .map-seg.is-start-line { stroke: #f1f5f9; }
 .map-seg.is-locked { stroke-dasharray: 6 3; }
+.map-seg.is-inferred { stroke-dasharray: 2 6; opacity: 0.7; }
 .map-seg:hover { stroke-width: 11; opacity: 1; }
 .map-seg.is-start { stroke: var(--red); stroke-width: 12; opacity: 1; }
 .map-seg.is-current { stroke: var(--teal); stroke-width: 13; opacity: 1; filter: url(#mapGlow); }
@@ -624,6 +625,7 @@ input[type="range"]:focus-visible { outline-offset: 0; }
 .leg-locked::before { background: repeating-linear-gradient(90deg, #8294ad 0 4px, transparent 4px 6px); }
 .leg-uncertain::before { background: #fbbf24; }
 .leg-mismatch::before { background: #fb7185; }
+.leg-inferred::before { background: repeating-linear-gradient(90deg, #8294ad 0 2px, transparent 2px 5px); }
 .leg-aberrant::before { background: #f97316; }
 
 .map-mapping-setup {

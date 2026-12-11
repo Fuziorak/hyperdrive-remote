@@ -280,8 +280,14 @@ def localize_on_map(
     history_tids: list[int],
     is_start_line: IsStartFn,
     race_match_ratio: float = 1.3,
+    sample_turn: str | None = None,
 ) -> dict[str, Any]:
-    """Estime le segment venant d'être parcouru (plusieurs hypothèses si ambigu)."""
+    """Estime le segment venant d'être parcouru (plusieurs hypothèses si ambigu).
+
+    `sample_turn` (pièce reconnue par longueurs : straight / left / right) remplace la
+    comparaison L/R brute quand il est fourni. Les virages déduits (`inferred`, trait
+    souvent perdu) peuvent être sautés sans pénalité.
+    """
     n = len(segments)
     if n <= 0:
         return {"finished": 0, "hypotheses": [], "uncertain": True, "method": "empty"}
@@ -314,7 +320,18 @@ def localize_on_map(
         # Proximité séquentielle depuis dernière position
         if last_finished is not None:
             dist = (i - last_finished) % n
-            if dist == 0:
+            # Pièces déduites intermédiaires : sautables (le host perd souvent ce trait).
+            if dist >= 2 and all(
+                segments[(last_finished + k) % n].get("inferred") for k in range(1, dist)
+            ):
+                dist = 1
+                reasons.append("skip_inferred")
+            if sample_turn is not None:
+                # Mode longueurs : le type de pièce prime, la proximité départage.
+                score += {0: 1.0, 1: 4.0, 2: 2.5, 3: 1.5}.get(dist, -1.0 if dist > n // 2 else 0.0)
+                if dist <= 3:
+                    reasons.append(("same_as_last", "next", "skip1", "skip2")[dist])
+            elif dist == 0:
                 score += 3.0
                 reasons.append("same_as_last")
             elif dist == 1:
@@ -339,22 +356,33 @@ def localize_on_map(
                 reasons.append("trackId")
             else:
                 score -= 2.0
-        # L/R
-        try:
-            la, ra = float(sample["left"]), float(sample["right"])
-            lb, rb = float(seg.get("left", 0)), float(seg.get("right", 0))
-            ratio_ok = True
-            for x, y in ((la, lb), (ra, rb)):
-                lo, hi = min(abs(x), abs(y)), max(abs(x), abs(y))
-                if lo > 1e-6 and hi / lo > race_match_ratio and abs(abs(x) - abs(y)) > 3:
-                    ratio_ok = False
-            if ratio_ok:
-                score += 2.0
-                reasons.append("lr")
+        # Type de pièce (longueurs) si fourni, sinon L/R brut
+        if sample_turn is not None:
+            seg_turn = seg.get("turn") or "straight"
+            same = seg_turn == sample_turn or (
+                sample_turn == "straight" and seg_turn == "intersection"
+            )
+            if same:
+                score += 3.0
+                reasons.append("piece")
             else:
-                score -= 1.0
-        except (TypeError, ValueError):
-            pass
+                score -= 3.0
+        else:
+            try:
+                la, ra = float(sample["left"]), float(sample["right"])
+                lb, rb = float(seg.get("left", 0)), float(seg.get("right", 0))
+                ratio_ok = True
+                for x, y in ((la, lb), (ra, rb)):
+                    lo, hi = min(abs(x), abs(y)), max(abs(x), abs(y))
+                    if lo > 1e-6 and hi / lo > race_match_ratio and abs(abs(x) - abs(y)) > 3:
+                        ratio_ok = False
+                if ratio_ok:
+                    score += 2.0
+                    reasons.append("lr")
+                else:
+                    score -= 1.0
+            except (TypeError, ValueError):
+                pass
         # Historique trackIds (répétés OK : score faible)
         if tid is not None and history_tids:
             if history_tids[-1:] == [tid]:

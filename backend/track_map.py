@@ -5,19 +5,25 @@ Le véhicule publie un trait à chaque jonction de pièce : { left, right } = di
 parcourue par chaque roue depuis le trait précédent. Un trait = une pièce, sauf START
 (= 2 traits ~33 cm + 22/22, toujours 2 événements en course).
 
-- Classification : slip < 8 % droit ; > 12 % virage ; zone 8–12 % tranchée par longueur/|L−R|.
+- Classification par longueurs de pièces officielles : chaque trait (roue G, roue D) prend la
+  pièce la plus proche (droit ≈ 55/55, virage D / G = quart de cercle) ; la voie et l'écart
+  de roues sont ajustés sur le tour entier. Plus de seuil de glissement par trait.
+- Traits perdus par le host : les virages manquants (bilan ≠ ±4 quarts) sont déduits à
+  l'endroit qui referme le tracé, marqués `inferred`, puis confirmés sur un 2ᵉ tour.
 - Virages dessinés en arcs 90° fixes. Intersections détectées sur la géométrie *ouverte*
   (croisement + ≈90° + centres ≤ tolérance). Longueurs aberrantes signalées (hors START).
 - Mapping adaptatif multi-tours (stop dès 1 tour si fermeture sur bout départ, max 4) : alignement
   (insert/delete/mismatch), consensus progressif, meilleure carte conservée.
-- Fusion : plus de zip par index ; événements vus sur un seul tour conservés (pas inventés).
-- Localisation course : hypothèses (trackId + L/R + historique + START), pas seulement +1 index.
-- Renfort MQTT `E/track.trackID` + wheelDistance L/R.
+- Fusion : plus de zip par index ; événements vus sur un seul tour conservés.
+- Localisation course : hypothèses (pièce reconnue par longueurs + historique + START) ;
+  un virage déduit peut être sauté sans pénalité.
+- `E/track.trackID` : simple annotation (pieceKind), ne décide plus du type de pièce.
 - Affichage ouvert par défaut ; canonique / fermeture cosmétique optionnels.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -29,7 +35,7 @@ from progressive_map import build_consensus_from_laps, localize_on_map, merge_al
 
 Listener = Callable[[dict[str, Any]], None]
 
-# Classification L/R (seuils configurables).
+# Classification L/R trait par trait : affichage live seulement (la map utilise les longueurs).
 # < straight → droit probable ; entre les deux → zone incertaine ; ≥ turn → virage probable.
 _TURN_SLIP_STRAIGHT = 0.08
 _TURN_SLIP_TURN = 0.12
@@ -253,6 +259,162 @@ def turn_summary(segments: list[dict[str, Any]]) -> dict[str, Any]:
         "netQuarters": net,
         "closed": net in (-4, 0, 4),
     }
+
+
+# ——— Classification par longueurs de pièces officielles ———
+# Chaque trait est comparé aux longueurs (roue gauche, roue droite) des pièces officielles :
+#   droit ≈ 55/55 ; virage = quart de cercle. Sur une voie donnée, un virage droite et un
+#   virage gauche ont des longueurs complémentaires (somme ≈ π × rayon médian ≈ 86 cm) et le
+#   même écart roue extérieure / intérieure. Seuls inconnus : la voie et cet écart → ajustés
+#   sur tout le tour, puis chaque trait prend la pièce la plus proche. Plus de seuil de
+#   glissement trait par trait (méthode héritée du tracé papier).
+_STRAIGHT_LEN = 55.5
+_CURVE_PAIR_SUM = 86.4
+_LANE_OFFSET_RANGE = (-15.0, 15.0, 0.25)
+_WHEEL_DIFF_RANGE = (3.0, 12.0, 0.5)
+_LENGTH_UNCERTAIN_MARGIN = 2.0
+# Traits perdus : virages déduits pour refermer la boucle (au plus N).
+_MAX_INFERRED = 3
+
+
+def _frange(lo: float, hi: float, step: float) -> list[float]:
+    n = int(round((hi - lo) / step))
+    return [lo + i * step for i in range(n + 1)]
+
+
+def length_templates(offset: float, wheel_diff: float) -> dict[str, tuple[float, float]]:
+    """(gauche, droite) attendus pour chaque pièce, sur une voie décalée de `offset`."""
+    right_len = _CURVE_PAIR_SUM / 2.0 + offset
+    left_len = _CURVE_PAIR_SUM / 2.0 - offset
+    half = wheel_diff / 2.0
+    return {
+        "straight": (_STRAIGHT_LEN, _STRAIGHT_LEN),
+        "right": (right_len + half, right_len - half),
+        "left": (left_len - half, left_len + half),
+    }
+
+
+def _template_dist(sample: dict[str, Any], tpl: tuple[float, float]) -> float:
+    return math.hypot(float(sample["left"]) - tpl[0], float(sample["right"]) - tpl[1])
+
+
+def fit_length_templates(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    """Ajuste voie + écart de roues pour que les traits collent au mieux aux pièces officielles."""
+    best: tuple[float, float, float] | None = None
+    for off in _frange(*_LANE_OFFSET_RANGE):
+        for wd in _frange(*_WHEEL_DIFF_RANGE):
+            tpl = length_templates(off, wd)
+            cost = sum(min(_template_dist(s, t) for t in tpl.values()) for s in samples)
+            if best is None or cost < best[0] - 1e-9:
+                best = (cost, off, wd)
+    cost, off, wd = best if best else (0.0, 0.0, 7.0)
+    tpl = length_templates(off, wd)
+    return {
+        "laneOffset": round(off, 2),
+        "wheelDiff": round(wd, 2),
+        "residual": round(cost / max(1, len(samples)), 2),
+        "templates": {k: [round(v[0], 1), round(v[1], 1)] for k, v in tpl.items()},
+    }
+
+
+def classify_by_length(samples: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Classe un tour entier par longueurs : START (22/22 + moitié qui le précède) puis
+    droit / virage droite / virage gauche = pièce officielle la plus proche."""
+    n = len(samples)
+    line = [is_start_line(s) for s in samples]
+    half = [False] * n
+    for i in range(n):
+        if line[i] and n > 1:
+            j = (i - 1) % n
+            if not line[j] and is_start_half(samples[j]):
+                half[j] = True
+    body = [s for i, s in enumerate(samples) if not line[i] and not half[i]]
+    fit = fit_length_templates(body)
+    tpl = {k: tuple(v) for k, v in fit["templates"].items()}
+    out: list[dict[str, Any]] = []
+    for i, s in enumerate(samples):
+        if line[i] or half[i]:
+            out.append({"turn": "straight", "start": "line" if line[i] else "half", "uncertain": False})
+            continue
+        dists = sorted((_template_dist(s, t), k) for k, t in tpl.items())
+        out.append(
+            {
+                "turn": dists[0][1],
+                "uncertain": (dists[1][0] - dists[0][0]) < _LENGTH_UNCERTAIN_MARGIN,
+                "dist": round(dists[0][0], 2),
+            }
+        )
+    return out, fit
+
+
+def _draw_length(seg: dict[str, Any]) -> float:
+    return max(segment_length(seg.get("left", 0), seg.get("right", 0)), 1.0)
+
+
+def closure_gap(segments: list[dict[str, Any]]) -> float:
+    """Écart fin → début du tracé (droits = longueur mesurée, virages = arcs 90°)."""
+    x = y = 0.0
+    heading = -math.pi / 2
+    chord = 2.0 * _CURVE_RADIUS * math.sin(math.pi / 4)
+    for seg in segments:
+        turn = seg.get("turn")
+        if turn in ("left", "right"):
+            d_head = math.pi / 2 if turn == "right" else -math.pi / 2
+            x += math.cos(heading + d_head / 2) * chord
+            y += math.sin(heading + d_head / 2) * chord
+            heading += d_head
+        else:
+            length = _draw_length(seg)
+            x += math.cos(heading) * length
+            y += math.sin(heading) * length
+    return math.hypot(x, y)
+
+
+def infer_missing_curves(
+    segments: list[dict[str, Any]], fit: dict[str, Any] | None = None
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Le host perd parfois un trait (souvent dans une suite de virages identiques) : le
+    bilan n'atteint alors pas ±4 quarts. On ajoute le minimum de virages manquants à
+    l'endroit qui referme le mieux le tracé ; ils sont marqués `inferred`."""
+    summary = turn_summary(segments)
+    net = int(summary["netQuarters"])
+    meta: dict[str, Any] = {"inferred": 0, "positions": [], "netBefore": net}
+    if summary["closed"] or len(segments) < _MIN_SEGMENTS:
+        meta["gapCm"] = round(closure_gap(segments), 1)
+        return segments, meta
+    tpl = (fit or {}).get("templates") or {k: list(v) for k, v in length_templates(0.0, 7.0).items()}
+    best: tuple[tuple[Any, ...], list[dict[str, Any]], list[int], str] | None = None
+    n = len(segments)
+    for target in (4, -4, 0):
+        need = target - net
+        if need == 0 or abs(need) > _MAX_INFERRED:
+            continue
+        turn = "right" if need > 0 else "left"
+        filler = {
+            "left": float(tpl[turn][0]),
+            "right": float(tpl[turn][1]),
+            "turn": turn,
+            "maxSpeed": 700,
+            "inferred": True,
+            "turnUncertain": True,
+        }
+        for pos in itertools.combinations_with_replacement(range(1, n + 1), abs(need)):
+            trial = list(segments)
+            for p in sorted(pos, reverse=True):
+                trial.insert(p, dict(filler))
+            gap = closure_gap(trial)
+            key = (gap > _LOOP_GAP_WARN_CM, abs(need), round(gap, 1))
+            if best is None or key < best[0]:
+                best = (key, trial, list(pos), turn)
+    if best is None or best[0][0]:
+        meta["failed"] = True
+        meta["gapCm"] = round(closure_gap(segments), 1)
+        return segments, meta
+    _key, trial, positions, turn = best
+    meta.update(
+        {"inferred": len(positions), "positions": positions, "turn": turn, "gapCm": _key[2]}
+    )
+    return trial, meta
 
 
 def _value_close(x: float, y: float, ratio: float = _MATCH_RATIO, abs_floor: float = _MATCH_ABS_FLOOR) -> bool:
@@ -994,9 +1156,15 @@ def validate_circuit(segments: list[dict[str, Any]], open_meta: dict[str, Any] |
     warnings: list[str] = []
     concordance_warnings: list[str] = []
     geometry_warnings: list[str] = []
-    uncertain = [int(s["id"]) for s in segments if s.get("turnUncertain") and not s.get("turnLocked")]
+    inferred = [int(s["id"]) for s in segments if s.get("inferred") and not s.get("turnLocked")]
+    uncertain = [
+        int(s["id"]) for s in segments
+        if s.get("turnUncertain") and not s.get("turnLocked") and not s.get("inferred")
+    ]
     if uncertain:
         warnings.append(f"Segments incertains (classification) : {uncertain}")
+    if inferred:
+        warnings.append(f"Virage(s) déduit(s) pour refermer la boucle (trait perdu) : {inferred}")
     mismatched = [int(s["id"]) for s in segments if s.get("matched") is False]
     conflicts = [int(s["id"]) for s in segments if s.get("turnConflict")]
     if mismatched:
@@ -1065,6 +1233,7 @@ def validate_circuit(segments: list[dict[str, Any]], open_meta: dict[str, Any] |
         "geometryWarnings": geometry_warnings,
         "concordanceWarnings": concordance_warnings,
         "uncertainSegmentIds": uncertain,
+        "inferredSegmentIds": inferred,
         "mismatchedSegmentIds": mismatched,
         "conflictSegmentIds": conflicts,
         "shortSegmentIds": short_ids,
@@ -1081,7 +1250,7 @@ def validate_circuit(segments: list[dict[str, Any]], open_meta: dict[str, Any] |
 _SEGMENT_KEEP_KEYS = (
     "left", "right", "maxSpeed", "turn", "turnLocked", "lap1", "lap2", "matched", "confidence",
     "startLine", "piece", "startPieceGroup", "turnUncertain",
-    "trackId", "trackLocation", "pieceKind", "turnConflict", "mergeMode",
+    "trackId", "trackLocation", "pieceKind", "turnConflict", "mergeMode", "inferred",
 )
 
 
@@ -1173,8 +1342,9 @@ def _candidate_geometry_score(amap: dict[str, Any]) -> tuple[Any, ...]:
     geometric_ok = bool(val.get("geometricOk"))
     if geometric_ok is False and val.get("geometricOk") is None:
         geometric_ok = bool(ts.get("closed")) and gap <= _LOOP_GAP_WARN_CM and heading <= _LOOP_HEADING_WARN_DEG
-    # 0 = préféré (valide), 1 = invalide
-    return (0 if geometric_ok else 1, gap, heading, -int(amap.get("segmentCount") or 0))
+    inferred = int((amap.get("inferredPieces") or {}).get("inferred") or 0)
+    # 0 = préféré (valide), 1 = invalide ; à validité égale, moins de pièces déduites.
+    return (0 if geometric_ok else 1, inferred, gap, heading, -int(amap.get("segmentCount") or 0))
 
 
 def _candidate_brief(amap: dict[str, Any] | None, source: str) -> dict[str, Any]:
@@ -1430,21 +1600,23 @@ class TrackController:
         }
 
     def _map_from_raw(self, raw: list[dict[str, Any]], *, draft: bool = False) -> dict[str, Any]:
-        # Classification L/R (+ trackId si présent) avant dessin ; turnLocked conservé.
+        # Classification par longueurs de pièces officielles (tour entier) ; turnLocked conservé.
+        # Le trackID reste une simple annotation (pieceKind), il ne décide plus du type.
+        measured = [dict(s) for s in raw if not s.get("inferred") or s.get("turnLocked")]
+        classes, fit = classify_by_length(measured)
         prepared: list[dict[str, Any]] = []
-        for s in raw:
-            item = dict(s)
+        for item, cls in zip(measured, classes):
+            item.pop("piece", None)
+            if item.get("trackId") is not None:
+                item["pieceKind"] = piece_kind_from_track_id(item["trackId"])
             if not item.get("turnLocked"):
-                if item.get("startLine") or is_start_line(item):
-                    item["turn"] = "straight"
-                    item["startLine"] = True
-                    item["turnUncertain"] = False
-                else:
-                    detail = classify_turn_detail(item["left"], item["right"])
-                    item["turn"] = detail["turn"]
-                    item["turnUncertain"] = bool(detail["uncertain"])
-                item = apply_track_id_hints(item)
+                item["turn"] = cls["turn"]
+                item["turnUncertain"] = bool(cls["uncertain"])
+                item["startLine"] = cls.get("start") == "line"
+                if cls.get("start") == "half":
+                    item["piece"] = "start"
             prepared.append(item)
+        prepared, infer_meta = infer_missing_curves(prepared, fit)
         segments, path_open, open_meta, open_geom, path_canonical, path_closed = build_geometry(prepared)
         enrich = _enrich_map_segments(segments, open_meta, open_geom=open_geom)
         start_lines = [s["id"] for s in segments if s.get("startLine")]
@@ -1479,6 +1651,8 @@ class TrackController:
             "loopClosed": bool(enrich["validation"]["turnSummary"].get("closed")),
             "trackIdCount": len(track_ids),
             "hasTrackIds": len(track_ids) > 0,
+            "classification": {"method": "piece_lengths", **fit},
+            "inferredPieces": infer_meta,
         }
 
     def _rebuilt(self, old: dict[str, Any]) -> dict[str, Any]:
@@ -2057,6 +2231,9 @@ class TrackController:
         """
         if not amap:
             return False
+        # Carte complétée par des virages déduits : confirmer sur un 2ᵉ tour avant de s'arrêter.
+        if (amap.get("inferredPieces") or {}).get("inferred") and self._laps_done < 2:
+            return False
         val = amap.get("validation") or {}
         if val.get("geometricOk"):
             return True
@@ -2118,6 +2295,15 @@ class TrackController:
                 }
             )
 
+    def _piece_from_length(self, sample: dict[str, Any]) -> str | None:
+        """Pièce la plus proche selon les longueurs ajustées au mapping (None si inconnues)."""
+        tpl = ((self.map or {}).get("classification") or {}).get("templates")
+        if not tpl:
+            return None
+        if is_start_line(sample) or is_start_half(sample):
+            return "straight"
+        return min(tpl, key=lambda k: _template_dist(sample, tpl[k]))
+
     def _on_race_trait(self, vehicle_id: str, sample: dict[str, Any]) -> None:
         segs = self.map["segments"] if self.map else []
         if not segs:
@@ -2132,6 +2318,7 @@ class TrackController:
             history_tids=list(self._tid_history),
             is_start_line=is_start_line,
             race_match_ratio=_RACE_MATCH_RATIO,
+            sample_turn=self._piece_from_length(sample),
         )
         finished_idx = int(loc["finished"]) % n
         self._loc_uncertain = bool(loc.get("uncertain"))
